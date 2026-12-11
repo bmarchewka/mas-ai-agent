@@ -413,3 +413,39 @@ re-mirror the `SMP` and `GRAPHITE` folders they write, and step 5 clears and rew
 `MANAGE/DBSCHEMA/` is shared across tags because it comes from your database, not from the vendor
 images. `MANAGE/` is generated output — it's meant to be produced by a run, not hand-edited. Comparing
 two versions is a plain `diff -r MANAGE/<tag>/manage-9.1.27/SMP MANAGE/<tag>/manage-9.2.6/SMP`.
+
+---
+
+## Look up and compare versions
+
+`scripts/mas_baseline.py` answers questions across the extracted versions without changing them
+(read-only; no container, network or database). The agent skill
+[`.bob/skills/mas-baseline-lookup/SKILL.md`](.bob/skills/mas-baseline-lookup/SKILL.md) uses it to
+find IBM's implementation of a behaviour, compare it between versions, and investigate why a
+customization behaves differently on one version.
+
+```bash
+python3 scripts/mas_baseline.py inventory                       # what is extracted, from which images
+python3 scripts/mas_baseline.py find 'on-change-arg' --app MANAGEINSPFORM --glob '*.xml'
+python3 scripts/mas_baseline.py compare src/app.xml --app MANAGEINSPFORM \
+  --from manageadmin@9.1.197 --to manage@9.2.6                  # exit 1 when they differ
+```
+
+- **Units:** each `manage-<version>` and `core-<version>` folder is one unit. Manage and MAS core
+  versions are reported separately and never paired by their numbers. Older layouts are listed too:
+  `MANAGE/<tag>/` with the image builds of its source markers, and `MANAGE/SMP` + `MANAGE/GRAPHITE`
+  as `legacy` with unknown provenance.
+- **Selectors:** a unit id (`v9-261105-amd64/manage-9.2.6`), `manage@<version>`, `core@<version>`,
+  `manageadmin@<build>`, `graphite@<build>`, or an app version such as `MANAGEINSPFORM@9.2.72.0`.
+  A version that is not extracted is an error; another version is never substituted.
+- **Areas:** `apps` (Graphite app definitions), `framework` (`@maximo` packages) and `smp`.
+  `find` searches `apps` and `framework` by default and limits matches per unit (`--max`).
+  Binary files such as `.class` are skipped and counted.
+- **Compare paths:** relative to `--app`, `--package` or `--area`; without one they start with
+  `SMP/` or `GRAPHITE/`, so a comparison never reaches files of another unit.
+- **Status:** a unit is `incomplete` when its extraction did not finish, its manifest is missing or
+  does not match its source marker, or its provenance is unknown.
+- `--json` gives machine-readable output; `--manage-dir` or `MAS_MANAGE_DIR` selects another
+  extraction folder.
+
+Tests: `python3 -m unittest discover -s tests` (generated fixtures, no IBM content).

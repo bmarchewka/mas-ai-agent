@@ -25,3 +25,6 @@ vendors/
 configure.cjs
 libraries.json
 setup.cjs
+
+# Python bytecode (scripts/, tests/)
+__pycache__/
