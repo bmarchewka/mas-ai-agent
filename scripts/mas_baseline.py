@@ -422,6 +422,22 @@ def file_digest(path):
     return digest.hexdigest()
 
 
+def text_lines(text):
+    """Lines split only at \\n (as diff and patch do), each keeping its line ending."""
+    parts = text.split("\n")
+    return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def unified_text(diff):
+    """A unified diff as patch reads it: a line without a final newline is followed by the marker."""
+    out = []
+    for line in diff:
+        out.append(line)
+        if not line.endswith("\n"):
+            out.append("\n\\ No newline at end of file\n")
+    return "".join(out)
+
+
 def list_files(root):
     files = {}
     for dirpath, dirnames, filenames in os.walk(root):
@@ -479,25 +495,25 @@ def cmd_compare(args, units):
             binary = True
             texts.append(None)
         else:
-            with open(side["target"], encoding="utf-8", errors="replace") as fh:
-                texts.append(fh.read().splitlines(keepends=True))
+            with open(side["target"], encoding="utf-8", errors="replace", newline="") as fh:
+                texts.append(text_lines(fh.read()))
     if binary:
         differs = not all(s["exists"] for s in sides) or file_digest(sides[0]["target"]) != file_digest(sides[1]["target"])
-        diff = []
+        diff = ""
     else:
-        diff = list(difflib.unified_diff(texts[0], texts[1], fromfile=sides[0]["label"], tofile=sides[1]["label"]))
+        diff = unified_text(difflib.unified_diff(texts[0], texts[1], fromfile=sides[0]["label"], tofile=sides[1]["label"]))
         differs = bool(diff)
     missing = [side["label"] for side in sides if not side["exists"]]
     if args.json:
         print(json.dumps({**report, "type": "binary" if binary else "file", "differs": differs,
-                          "missing": missing, "diff": "".join(diff)}, indent=2))
+                          "missing": missing, "diff": diff}, indent=2))
     else:
         for label in missing:
             print(f"NOTE: {label} does not exist")
         if binary:
             print(f"Binary files {'differ' if differs else 'are identical'}: {report['from']} and {report['to']}")
         elif diff:
-            sys.stdout.writelines(line if line.endswith("\n") else line + "\n" for line in diff)
+            sys.stdout.write(diff)
         else:
             print(f"Identical: {report['from']} and {report['to']}")
     return 1 if differs else 0

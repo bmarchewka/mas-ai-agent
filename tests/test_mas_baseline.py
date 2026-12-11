@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -183,6 +184,21 @@ class BaselineTest(unittest.TestCase):
                                     "--from", "manage@9.1.0", "--to", "manage@9.2.6")
         self.assertEqual(code, 0)
         self.assertIn("Identical", out)
+
+    @unittest.skipUnless(shutil.which("patch"), "needs patch")
+    def test_compare_output_applies_with_patch_including_a_missing_final_newline(self):
+        before = os.path.join(self.root, "v9-250101-amd64", "manage-9.1.0", "SMP", "maximo", "app.xml")
+        after = os.path.join(self.root, "v9-261105-amd64", "manage-9.2.6", "SMP", "maximo", "app.xml")
+        write(before, "<a>\n\x0cform feed stays on its line\n</a>\n")
+        write(after, "<a>\n\x0cform feed stays on its line\n<b/>\n</a>")
+        code, out, _ = self.run_cli("compare", "SMP/maximo/app.xml", "--from", "manage@9.1.0", "--to", "manage@9.2.6")
+        self.assertEqual(code, 1)
+        self.assertIn("+</a>\n\\ No newline at end of file\n", out)
+        self.assertNotIn("\n+form feed", out)
+        patched = os.path.join(self.root, "patched.xml")
+        subprocess.run(["patch", "-s", "-o", patched, before], input=out.split("\n", 2)[2], text=True, check=True)
+        with open(patched, "rb") as got, open(after, "rb") as want:
+            self.assertEqual(got.read(), want.read())
 
     def test_compare_lists_folder_changes(self):
         code, out, _ = self.run_cli("compare", "src", "--app", "MANAGEINSPFORM",
