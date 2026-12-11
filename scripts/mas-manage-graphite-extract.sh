@@ -96,10 +96,12 @@ if [[ "${KIND}" == "core" ]]; then
     # `<engine> cp` does not handle relative symlinks that point outside the
     # extracted tree (common in node_modules/.bin). tar inside a short-lived
     # --rm container piped to local tar avoids this limitation entirely.
+    # Older images (e.g. 1.7.10) have ENTRYPOINT ["npm","run","start:server"],
+    # which would receive the tar arguments; --entrypoint runs tar on every image.
     echo "Copying /graphite/node_modules/@maximo from container (this may take a while) ..."
-    "${CONTAINER_ENGINE}" run --rm --name "${CONTAINER_NAME}" \
+    "${CONTAINER_ENGINE}" run --rm --entrypoint tar --name "${CONTAINER_NAME}" \
       "${IMAGE}" \
-      tar -C /graphite/node_modules -cf - @maximo \
+      -C /graphite/node_modules -cf - @maximo \
       | tar -xf - -C "$(dirname "${OUTPUT_DIR}")"
     CONTAINER_LABEL="${CONTAINER_NAME} (--rm)"
   fi
