@@ -29,6 +29,10 @@ on its own when a request matches the skill's description. Other agents can simp
 `.bob/skills/mas-workflow/SKILL.md` directly; the SKILL.md format is a shared convention, so no
 per-tool copy is needed.
 
+Questions about what IBM shipped in a version (find an implementation, compare versions, explain a
+version-specific break) follow `.bob/skills/mas-baseline-lookup/SKILL.md`. It only reads the
+extracted folders through `scripts/mas-manage-baseline.sh` and never runs the extraction steps.
+
 ## Key Files
 
 - `config.defaults.yaml` — tracked; every setting with its default value and documentation. Not edited per installation. Settings: container engine selector (`container.engine`: `docker` or `podman`, default `docker`), catalog input (`catalog.operatorImage`, and `catalog.operators` — per operator catalog tag, independent `manage` and `core` version lists whose items are `latest`, a channel such as `9.2.x`, or an exact version such as `9.2.4`; the legacy `catalog.operatorTag` list means `latest`), the DB-export switch (`masManage.export`: `true` runs step 5, `false`/absent — the default — skips it), database connection (`masManage.database`), the schema-export selector (`masManage.schemaTables`: `*` for all, or a YAML list such as `[WORKORDER, ASSET, LOCATIONS]`), and the data-export selector (`masManage.dataTables`: same forms — `*` or a YAML list — but empty/absent means none)
@@ -52,3 +56,7 @@ per-tool copy is needed.
 - `MANAGE/<tag>/core-<version>/GRAPHITE/node_modules/@maximo` — Graphite @maximo framework of that MAS core version (populated by step 4)
 - `MANAGE/<tag>/<manage|core>-<version>/images.yaml` — manifest of what the folder was extracted from (steps 3–4)
 - `MANAGE/DBSCHEMA/` — exported schema (one `.sql` per table in `tables/` and per view in `views/`) plus, for tables listed in `masManage.dataTables`, one `.csv` of row data per table in `data/` (populated by step 5 when `masManage.export: true`; shared across operator tags)
+- `scripts/mas-manage-baseline.sh` — read-only lookup across the extracted units (not a workflow step): runs `scripts/mas_baseline.py` with the host's `python3`, else in a python container (`run_python`); passes `MAS_MANAGE_DIR` on as `--manage-dir` and keeps its exit codes
+- `scripts/mas_baseline.py` — the lookup itself (stdlib python): `inventory` (units, provenance, app and `@maximo` versions, completeness), `find` (text search per unit) and `compare` (file or folder diff between two units); never extracts, downloads or writes
+- `.bob/skills/mas-baseline-lookup/SKILL.md` — the version investigation skill built on `scripts/mas-manage-baseline.sh`
+- `tests/` — unit tests on generated fixtures: `python3 -m unittest discover -s tests`
