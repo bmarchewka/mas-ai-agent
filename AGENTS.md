@@ -31,7 +31,7 @@ per-tool copy is needed.
 
 Questions about what IBM shipped in a version (find an implementation, compare versions, explain a
 version-specific break) follow `.bob/skills/mas-baseline-lookup/SKILL.md`. It only reads the
-extracted folders through `scripts/mas_baseline.py` and never runs the extraction steps.
+extracted folders through `scripts/mas-manage-baseline.sh` and never runs the extraction steps.
 
 ## Key Files
 
@@ -56,6 +56,7 @@ extracted folders through `scripts/mas_baseline.py` and never runs the extractio
 - `MANAGE/<tag>/core-<version>/GRAPHITE/node_modules/@maximo` — Graphite @maximo framework of that MAS core version (populated by step 4)
 - `MANAGE/<tag>/<manage|core>-<version>/images.yaml` — manifest of what the folder was extracted from (steps 3–4)
 - `MANAGE/DBSCHEMA/` — exported schema (one `.sql` per table in `tables/` and per view in `views/`) plus, for tables listed in `masManage.dataTables`, one `.csv` of row data per table in `data/` (populated by step 5 when `masManage.export: true`; shared across operator tags)
-- `scripts/mas_baseline.py` — read-only lookup across the extracted units (stdlib python): `inventory` (units, provenance, app and `@maximo` versions, completeness), `find` (text search per unit) and `compare` (file or folder diff between two units); never extracts, downloads or writes
-- `.bob/skills/mas-baseline-lookup/SKILL.md` — the version investigation skill built on `scripts/mas_baseline.py`
+- `scripts/mas-manage-baseline.sh` — read-only lookup across the extracted units (not a workflow step): runs `scripts/mas_baseline.py` with the host's `python3`, else in a python container (`run_python`); passes `MAS_MANAGE_DIR` on as `--manage-dir` and keeps its exit codes
+- `scripts/mas_baseline.py` — the lookup itself (stdlib python): `inventory` (units, provenance, app and `@maximo` versions, completeness), `find` (text search per unit) and `compare` (file or folder diff between two units); never extracts, downloads or writes
+- `.bob/skills/mas-baseline-lookup/SKILL.md` — the version investigation skill built on `scripts/mas-manage-baseline.sh`
 - `tests/` — unit tests on generated fixtures: `python3 -m unittest discover -s tests`

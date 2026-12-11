@@ -418,16 +418,18 @@ two versions is a plain `diff -r MANAGE/<tag>/manage-9.1.27/SMP MANAGE/<tag>/man
 
 ## Look up and compare versions
 
-`scripts/mas_baseline.py` answers questions across the extracted versions without changing them
-(read-only; no container, network or database). The agent skill
+`scripts/mas-manage-baseline.sh` answers questions across the extracted versions without changing
+them (read-only; no network or database). It is not a workflow step: it only reads `MANAGE/`. It
+runs `scripts/mas_baseline.py` with the host's `python3`, or in a throwaway python container of the
+configured engine when there is none. The agent skill
 [`.bob/skills/mas-baseline-lookup/SKILL.md`](.bob/skills/mas-baseline-lookup/SKILL.md) uses it to
 find IBM's implementation of a behaviour, compare it between versions, and investigate why a
 customization behaves differently on one version.
 
 ```bash
-python3 scripts/mas_baseline.py inventory                       # what is extracted, from which images
-python3 scripts/mas_baseline.py find 'on-change-arg' --app MANAGEINSPFORM --glob '*.xml'
-python3 scripts/mas_baseline.py compare src/app.xml --app MANAGEINSPFORM \
+bash scripts/mas-manage-baseline.sh inventory                   # what is extracted, from which images
+bash scripts/mas-manage-baseline.sh find 'on-change-arg' --app MANAGEINSPFORM --glob '*.xml'
+bash scripts/mas-manage-baseline.sh compare src/app.xml --app MANAGEINSPFORM \
   --from manageadmin@9.1.197 --to manage@9.2.6                  # exit 1 when they differ
 ```
 
@@ -446,6 +448,7 @@ python3 scripts/mas_baseline.py compare src/app.xml --app MANAGEINSPFORM \
 - **Status:** a unit is `incomplete` when its extraction did not finish, its manifest is missing or
   does not match its source marker, or its provenance is unknown.
 - `--json` gives machine-readable output; `--manage-dir` or `MAS_MANAGE_DIR` selects another
-  extraction folder.
+  extraction folder. Without `python3` on the host that folder must be inside the repository,
+  because the container only sees the repository.
 
 Tests: `python3 -m unittest discover -s tests` (generated fixtures, no IBM content).

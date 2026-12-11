@@ -237,6 +237,30 @@ class BaselineTest(unittest.TestCase):
         self.run_cli("compare", "src", "--app", "MANAGEINSPFORM", "--from", "manage@9.1.0", "--to", "manage@9.2.6")
         self.assertEqual(snapshot(self.root), before)
 
+    def run_wrapper(self, *argv, env=None):
+        script = os.path.join(HERE, "..", "scripts", "mas-manage-baseline.sh")
+        return subprocess.run([shutil.which("bash"), script, *argv], capture_output=True, text=True,
+                              env={**os.environ, **(env or {})})
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_the_wrapper_reads_mas_manage_dir_and_keeps_exit_codes(self):
+        result = self.run_wrapper("inventory", "--json", env={"MAS_MANAGE_DIR": self.root})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["manageDir"], self.root)
+        result = self.run_wrapper("compare", "src/app.xml", "--app", "MANAGEINSPFORM", "--from", "manage@9.1.0",
+                                  "--to", "manage@9.2.6", env={"MAS_MANAGE_DIR": self.root})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        result = self.run_wrapper("find", "x", "--unit", "manage@8.0", env={"MAS_MANAGE_DIR": self.root})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("nothing is substituted", result.stderr)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_the_wrapper_prefers_an_explicit_manage_dir(self):
+        result = self.run_wrapper(f"--manage-dir={self.root}", "inventory", "--json",
+                                  env={"MAS_MANAGE_DIR": os.path.join(self.root, "missing")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["manageDir"], self.root)
+
 
 if __name__ == "__main__":
     unittest.main()

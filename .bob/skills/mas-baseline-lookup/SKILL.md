@@ -11,9 +11,9 @@ version and file behind every statement. All commands are read-only: they never 
 connect to a database or change `MANAGE/`.
 
 ```bash
-python3 scripts/mas_baseline.py inventory [--details] [--json]
-python3 scripts/mas_baseline.py find PATTERN [--unit SEL]... [--app APP | --package PKG] [--area apps|framework|smp]... [--glob GLOB] [--regex] [-i] [--max N] [--json]
-python3 scripts/mas_baseline.py compare PATH --from SEL --to SEL [--app APP | --package PKG | --area AREA] [--json]
+bash scripts/mas-manage-baseline.sh inventory [--details] [--json]
+bash scripts/mas-manage-baseline.sh find PATTERN [--unit SEL]... [--app APP | --package PKG] [--area apps|framework|smp]... [--glob GLOB] [--regex] [-i] [--max N] [--json]
+bash scripts/mas-manage-baseline.sh compare PATH --from SEL --to SEL [--app APP | --package PKG | --area AREA] [--json]
 ```
 
 `--manage-dir` (or `MAS_MANAGE_DIR`) points at another extraction folder. Selectors (`SEL`): a unit
