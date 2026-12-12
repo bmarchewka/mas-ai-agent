@@ -39,8 +39,10 @@ container:
 #   9.2.4    that exact version
 # Omitting manage or core (or leaving the tag empty) means [latest].
 # MAS core 9.0 and older ships no Graphite: such core items are skipped.
-# Each version lands in MANAGE/<tag>/manage-<version>/ or MANAGE/<tag>/core-<version>/.
-# See what a catalog offers: bash scripts/mas-manage-resolve-image.sh --list-versions
+# Each version lands in MANAGE/<tag>/manage-<version>/ or MANAGE/<tag>/core-<version>/
+# (add-ons below: MANAGE/<tag>/addon-<key>-<version>/).
+# See what a catalog offers (versions, and the add-on builds of each Manage
+# channel): bash scripts/mas-manage-resolve-image.sh --list-versions
 # Example (in config.local.yaml):
 #   catalog:
 #     operators:
@@ -51,12 +53,57 @@ container:
 #         core:   [9.2.x, 9.1.x]
 # The legacy form operatorTag: [tag, ...] still works and means [latest] for
 # both lists.
+#
+# addons: the Manage add-ons and industry solutions to extract (step 3), each
+# into its own folder MANAGE/<tag>/addon-<key>-<version>/ — never mixed into the
+# Manage SMP. Each add-on is a manage/extension-<key> image, pinned per Manage
+# version: a key maps to a list of Manage versions (same items as manage:
+# latest, a channel such as 9.2.x, or an exact version), independent of the
+# manage list. Manage 9.2.6 pins e.g. health 9.2.34, so
+#   health: [latest, 9.1.x]   -> addon-health-9.2.6/ and addon-health-9.1.27/
+#                                (in catalog v9-261105-amd64: 9.1.27 is the newest 9.1.x)
+# The folder holds the add-on's files at their SMP paths (extension.zip
+# unzipped into SMP/maximo, then its package.zip into SMP/maximo/tools/maximo,
+# as the Manage operator applies them) and, after step 4, its Graphite apps.
+# The keys and their products are listed below (uncomment the lines you need);
+# `all: [<versions>]` extracts every add-on those versions ship. Other forms:
+#   health:                 a key without versions takes the tag's manage list
+#   addons: [health, hse]   the same, for each key listed
+#   addons: none            no add-on at all
+# Omitting addons (or leaving it empty) means health with the manage list
+# (here [latest], as set below).
+# Only the listed add-ons are extracted: the add-ons one of them needs (e.g.
+# civil -> hse, spatial) are named in its images.yaml (dependsOn), not added.
+# An add-on a Manage version does not ship is skipped with a note.
 catalog:
   operatorImage: icr.io/cpopen/ibm-maximo-operator-catalog
   operators:
     v9-261105-amd64:
       manage: [latest]
       core: [latest]
+      addons:
+        health: [latest]              # IBM Maximo Health
+        # acm:             [latest]   # IBM Maximo Asset Configuration Manager
+        # aip:             [latest]   # IBM Maximo Asset Investment Planning
+        # aviation:        [latest]   # IBM Maximo Aviation
+        # civil:           [latest]   # IBM Maximo Civil Infrastructure
+        # collaborate:     [latest]   # IBM Maximo Collaborate (Manage 9.2)
+        # envizi:          [latest]   # IBM Maximo Connector for Envizi Applications
+        # hse:             [latest]   # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
+        # icd:             [latest]   # IBM Maximo IT
+        # nuclear:         [latest]   # IBM Maximo Nuclear
+        # oilandgas:       [latest]   # IBM Maximo Oil and Gas
+        # oracleadapter:   [latest]   # IBM Maximo Connector for Oracle Applications
+        # sapadapter:      [latest]   # IBM Maximo Connector for SAP Applications
+        # serviceprovider: [latest]   # IBM Maximo Service Provider
+        # spatial:         [latest]   # IBM Maximo Spatial
+        # spatialesri:     [latest]   # IBM Maximo Spatial with Esri (the spatial image)
+        # strategize:      [latest]   # IBM Maximo Reliability Strategies
+        # transportation:  [latest]   # IBM Maximo Transportation
+        # tririga:         [latest]   # IBM Maximo Integration for TRIRIGA
+        # utilities:       [latest]   # IBM Maximo Utilities
+        # vegm:            [latest]   # IBM Maximo Vegetation Management (Manage 9.1)
+        # workday:         [latest]   # IBM Maximo Connector for Workday Applications
 
 masManage:
   # Run step 5 (DB schema DDL + selected table data export)?

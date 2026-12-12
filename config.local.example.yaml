@@ -19,6 +19,33 @@ catalog:
     v9-261105-amd64:
       manage: [9.2.x, 9.1.x]    # Manage versions -> SMP + Graphite apps
       core: [9.2.x, 9.1.x]      # MAS core versions -> Graphite @maximo framework
+      # Manage add-ons, each extracted into its own folder (step 3): per key the
+      # Manage versions whose add-on build you want (latest, a channel such as
+      # 9.2.x, or an exact version). Uncomment the ones you need; also
+      # `all: [<versions>]` or `addons: none`. Details: config.defaults.yaml.
+      addons:
+        health: [latest]              # IBM Maximo Health
+        # acm:             [latest]   # IBM Maximo Asset Configuration Manager
+        # aip:             [latest]   # IBM Maximo Asset Investment Planning
+        # aviation:        [latest]   # IBM Maximo Aviation
+        # civil:           [latest]   # IBM Maximo Civil Infrastructure
+        # collaborate:     [latest]   # IBM Maximo Collaborate (Manage 9.2)
+        # envizi:          [latest]   # IBM Maximo Connector for Envizi Applications
+        # hse:             [latest]   # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
+        # icd:             [latest]   # IBM Maximo IT
+        # nuclear:         [latest]   # IBM Maximo Nuclear
+        # oilandgas:       [latest]   # IBM Maximo Oil and Gas
+        # oracleadapter:   [latest]   # IBM Maximo Connector for Oracle Applications
+        # sapadapter:      [latest]   # IBM Maximo Connector for SAP Applications
+        # serviceprovider: [latest]   # IBM Maximo Service Provider
+        # spatial:         [latest]   # IBM Maximo Spatial
+        # spatialesri:     [latest]   # IBM Maximo Spatial with Esri (the spatial image)
+        # strategize:      [latest]   # IBM Maximo Reliability Strategies
+        # transportation:  [latest]   # IBM Maximo Transportation
+        # tririga:         [latest]   # IBM Maximo Integration for TRIRIGA
+        # utilities:       [latest]   # IBM Maximo Utilities
+        # vegm:            [latest]   # IBM Maximo Vegetation Management (Manage 9.1)
+        # workday:         [latest]   # IBM Maximo Connector for Workday Applications
 
 masManage:
   export: false                 # true runs step 5 (DB schema / data export)

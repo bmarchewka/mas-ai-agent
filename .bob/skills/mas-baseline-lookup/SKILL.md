@@ -18,7 +18,8 @@ bash scripts/mas-manage-baseline.sh compare PATH --from SEL --to SEL [--app APP 
 
 `--manage-dir` (or `MAS_MANAGE_DIR`) points at another extraction folder. Selectors (`SEL`): a unit
 id from the inventory (`v9-261105-amd64/manage-9.2.6`), `manage@<version>`, `core@<version>`,
-`manageadmin@<build>`, `graphite@<build>` or `<APP>@<app version>`. Areas: `apps` (Graphite app
+`addon-<key>@<version>` (an add-on as that Manage version pins it), `manageadmin@<build>`,
+`graphite@<build>`, `extension-<key>@<build>` or `<APP>@<app version>`. Areas: `apps` (Graphite app
 definitions of a Manage version), `framework` (`@maximo` packages of a MAS core version) and `smp`
 (the whole SMP tree; large, search it only when needed). `compare` exits 1 when the two sides differ;
 its path is relative to `--app`, `--package` or `--area`, or else starts with `SMP/` or `GRAPHITE/`.
@@ -27,7 +28,11 @@ its path is relative to `--app`, `--package` or `--area`, or else starts with `S
 
 1. **Pin the versions.** Run `inventory` first. Name the versions the question is about (for example
    the oldest and newest supported releases). Manage and MAS core versions are separate units: never
-   assume a core version belongs to a Manage version because the numbers match.
+   assume a core version belongs to a Manage version because the numbers match. Add-ons (Health,
+   HSE, Service Provider, ...) are units of their own (`addon-<key>-<version>`, kind `addon`): a
+   Manage unit holds only the `manageadmin` SMP. When the question involves an add-on, search its
+   unit too (`--area smp` or its apps) and say which unit a finding comes from; a server with the
+   add-on runs the Manage files with the add-on's files over them.
 2. **Report gaps, do not substitute.** If a required version is not extracted, or its unit is
    `incomplete` or of `unknown` provenance, say so and stop or ask. Never answer for a missing
    version from a neighbouring one. Extracting it is the user's decision (`/mas-workflow`): it needs

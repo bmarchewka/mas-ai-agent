@@ -61,6 +61,22 @@ def core_unit(root, tag, version, build, react):
     return unit
 
 
+def addon_unit(root, tag, key, version, build, digest, apps=False):
+    """MANAGE/<tag>/addon-<key>-<version> as mas-manage-SMP-extract.sh writes it."""
+    unit = os.path.join(root, tag, f"addon-{key}-{version}")
+    image = f"cp.icr.io/cp/manage/extension-{key}:{build}-amd64@sha256:{digest * 64}"
+    manifest(unit, operatorTag=tag, package="ibm-mas-manage", addon=key, version=version, build=build, image=image,
+             digest=f"sha256:{digest * 64}", applied=f"extension.zip, tools/maximo/en/{key}/package.zip")
+    write(os.path.join(unit, ".addon-source"), image + "\n")
+    write(os.path.join(unit, "SMP", "maximo", "applications", "maximo", "properties", "product", f"{key}.xml"),
+          f"<product>{key}</product>\n<version>{build}</version>\n")
+    if apps:
+        write(os.path.join(unit, "SMP", "maximo", "tools", "maximo", "en", "graphite", "apps", "relengineer__ver-9.2.0.zip"),
+              binary=b"PK")
+        write(os.path.join(unit, "GRAPHITE", "apps", "relengineer__ver-9.2.0", "src", "app.xml"), "<page/>\n")
+    return unit
+
+
 def snapshot(root):
     state = {}
     for dirpath, _, filenames in os.walk(root):
@@ -149,6 +165,76 @@ class BaselineTest(unittest.TestCase):
         manage_unit(self.root, "v9-261202-amd64", "9.2.6", "9.2.265", {}, digest="c")
         with self.assertRaisesRegex(mas_baseline.LookupError_, "ambiguous"):
             mas_baseline.select(mas_baseline.load_inventory(self.root), "manage@9.2.6")
+
+    def add_addons(self, tag, version, *addons):
+        """Append an addons list, as an older mas-manage-SMP-extract.sh wrote it after
+        layering the add-ons into the Manage SMP, to a unit's images.yaml."""
+        path = os.path.join(self.root, tag, f"manage-{version}", "images.yaml")
+        text = f'addonPlan: "{" ".join("extension:" + k for k, _ in addons)}"\naddons:\n'
+        for key, digest in addons:
+            text += (f'  - key: "{key}"\n    role: "selected"\n    version: "9.9.9"\n    build: "9.2.34"\n'
+                     f'    image: "cp.icr.io/cp/manage/extension-{key}:9.2.34-amd64@sha256:{digest * 64}"\n'
+                     f'    digest: "sha256:{digest * 64}"\n')
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_a_manage_smp_with_layered_add_ons_is_flagged_for_re_extraction(self):
+        self.add_addons("v9-261105-amd64", "9.2.6", ("health", "e"))
+        manage = self.inventory()["v9-261105-amd64/manage-9.2.6"]
+        self.assertEqual((manage["version"], manage["status"]), ("9.2.6", "incomplete"))
+        self.assertTrue(any("older mas-agent" in p for p in manage["problems"]), manage["problems"])
+        self.assertEqual(manage["addons"][0]["key"], "health")
+
+    def test_add_on_units_are_separate_and_selectable(self):
+        addon_unit(self.root, "v9-261105-amd64", "health", "9.2.6", "9.2.34", "e", apps=True)
+        addon_unit(self.root, "v9-261105-amd64", "serviceprovider", "9.2.6", "9.2.27", "f")
+        units = self.inventory()
+        health = units["v9-261105-amd64/addon-health-9.2.6"]
+        self.assertEqual((health["kind"], health["addon"], health["version"], health["status"]),
+                         ("addon", "health", "9.2.6", "complete"))
+        self.assertEqual((health["builds"], health["apps"]), ({"extension": "9.2.34"}, {"RELENGINEER": "9.2.0"}))
+        # An add-on without Graphite apps is complete; the Manage unit keeps no add-ons.
+        self.assertEqual(units["v9-261105-amd64/addon-serviceprovider-9.2.6"]["status"], "complete")
+        self.assertEqual(units["v9-261105-amd64/manage-9.2.6"]["addons"], [])
+        found = mas_baseline.load_inventory(self.root)
+        self.assertEqual(mas_baseline.select(found, "addon-health@9.2.6").id, "v9-261105-amd64/addon-health-9.2.6")
+        self.assertEqual(mas_baseline.select(found, "extension-serviceprovider@9.2.27").id,
+                         "v9-261105-amd64/addon-serviceprovider-9.2.6")
+        self.assertEqual(mas_baseline.select(found, "manage@9.2.6").id, "v9-261105-amd64/manage-9.2.6")
+        addon_unit(self.root, "v9-261105-amd64", "spatial", "9.2.6", "9.2.45", "a")
+        self.assertEqual(mas_baseline.select(mas_baseline.load_inventory(self.root), "addon-spatialesri@9.2.6").id,
+                         "v9-261105-amd64/addon-spatial-9.2.6")
+        code, out, _ = self.run_cli("inventory")
+        self.assertTrue(any(line.startswith("v9-261105-amd64/addon-health-9.2.6") and "addon health 9.2.6 (build 9.2.34)" in line
+                            for line in out.splitlines()), out)
+
+    def test_add_on_units_need_their_marker_and_their_shipped_apps(self):
+        unit = addon_unit(self.root, "v9-261105-amd64", "health", "9.2.6", "9.2.34", "e", apps=True)
+        shutil.rmtree(os.path.join(unit, "GRAPHITE"))
+        os.remove(os.path.join(unit, ".addon-source"))
+        problems = self.inventory()["v9-261105-amd64/addon-health-9.2.6"]["problems"]
+        self.assertTrue(any(".addon-source missing" in p for p in problems), problems)
+        self.assertTrue(any("Graphite apps not unzipped" in p for p in problems), problems)
+
+    def test_one_add_on_in_two_catalogs_is_one_baseline_unless_the_images_differ(self):
+        addon_unit(self.root, "v9-261105-amd64", "health", "9.2.6", "9.2.34", "e")
+        addon_unit(self.root, "v9-261201-amd64", "health", "9.2.6", "9.2.34", "e")
+        units = mas_baseline.load_inventory(self.root)
+        self.assertEqual(mas_baseline.select(units, "addon-health@9.2.6").id, "v9-261105-amd64/addon-health-9.2.6")
+        addon_unit(self.root, "v9-261202-amd64", "health", "9.2.6", "9.2.35", "c")
+        with self.assertRaisesRegex(mas_baseline.LookupError_, "ambiguous"):
+            mas_baseline.select(mas_baseline.load_inventory(self.root), "addon-health@9.2.6")
+
+    def test_find_and_compare_work_on_add_on_smp_files(self):
+        addon_unit(self.root, "v9-250101-amd64", "health", "9.1.0", "9.1.36", "d")
+        addon_unit(self.root, "v9-261105-amd64", "health", "9.2.6", "9.2.34", "e")
+        code, out, _ = self.run_cli("find", "health", "--area", "smp", "--unit", "addon-health@9.2.6")
+        self.assertEqual(code, 0)
+        self.assertIn("v9-261105-amd64/addon-health-9.2.6:SMP/maximo/applications/maximo/properties/product/health.xml", out)
+        code, out, _ = self.run_cli("compare", "maximo/applications/maximo/properties/product/health.xml", "--area", "smp",
+                                    "--from", "addon-health@9.1.0", "--to", "addon-health@9.2.6")
+        self.assertEqual(code, 1)
+        self.assertIn("+<version>9.2.34</version>", out)
 
     def test_find_labels_matches_by_version_and_limits_each_unit(self):
         code, out, _ = self.run_cli("find", "<", "--app", "MANAGEINSPFORM", "--glob", "app.xml", "--max", "2", "--json")

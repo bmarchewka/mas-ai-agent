@@ -2,20 +2,23 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# mas-manage-graphite-extract.sh — Graphite extraction, in two parts:
+# mas-manage-graphite-extract.sh — Graphite extraction, in three parts:
 #   A. For every resolved MAS core version: copy /graphite/node_modules/@maximo
 #      from its graphite-configuration image into
 #      MANAGE/<tag>/core-<version>/GRAPHITE/node_modules/@maximo
 #   B. For every resolved Manage version: unzip the Graphite app definitions
 #      shipped in its SMP tree into MANAGE/<tag>/manage-<version>/GRAPHITE/apps/
+#   C. For every resolved add-on: the same for the apps the add-on ships, from
+#      MANAGE/<tag>/addon-<key>-<version>/SMP into its GRAPHITE/apps/ (an add-on
+#      without Graphite apps is not an error)
 # ---------------------------------------------------------------------------
-# Versions come from status.operators.<tag>.core / .manage (written by step 2).
-# Part B needs step 3 (SMP extract) to have run. Output folders are cleared
+# Versions come from status.operators.<tag>.core / .manage / .addons (written by
+# step 2). Parts B and C need step 3 (SMP extract) to have run. Output folders are cleared
 # first, so they mirror the images exactly. A core image already extracted in
 # another folder (same digest) is copied locally instead of from a container.
 #
 # Usage: mas-manage-graphite-extract.sh [--tag <operatorTag>]... [--version <version>]...
-#        (--version filters both core and Manage versions)
+#        (--version filters core and Manage versions, and the add-ons of a Manage version)
 # ---------------------------------------------------------------------------
 # Prerequisites:
 #   - Container engine (docker | podman)
@@ -34,15 +37,16 @@ config_init || exit 1     # config.local.yaml over config.defaults.yaml -> CONFI
 source "${SCRIPT_DIR}/container-runtime.sh"
 CONTAINER_ENGINE="$(resolve_container_engine "${CONFIG}")" || exit 1
 
-# Parent run: part A over (tag, core version), then part B over
-# (tag, Manage version); one summary table each.
+# Parent run: part A over (tag, core version), part B over (tag, Manage
+# version), part C over (tag, add-on, Manage version); one summary table each.
 if [[ -z "${MAS_CHILD_TAG:-}" ]]; then
-  echo "### Part A — Graphite @maximo framework (MAS core versions)"
-  run_units "${BASH_SOURCE[0]}" core "$@"
+  RUN_HEADING="### Part A — Graphite @maximo framework (MAS core versions)" run_units "${BASH_SOURCE[0]}" core "$@"
   print_run_summary
   echo ""
-  echo "### Part B — Graphite app definitions (Manage versions)"
-  run_units "${BASH_SOURCE[0]}" manage "$@"
+  RUN_HEADING="### Part B — Graphite app definitions (Manage versions)" run_units "${BASH_SOURCE[0]}" manage "$@"
+  print_run_summary
+  echo ""
+  RUN_HEADING="### Part C — Graphite app definitions (add-ons)" run_units "${BASH_SOURCE[0]}" addons "$@"
   print_run_summary
   exit "${RUN_RC}"
 fi
@@ -129,11 +133,25 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
-# Part B child: one (tag, Manage version) — unzip app definitions from its SMP
+# Part B / C child: one (tag, Manage version) or (tag, add-on, Manage version)
+# — unzip the app definitions from its SMP
 # ---------------------------------------------------------------------------
 APPS_SRC="${UNIT_DIR}/SMP/maximo/tools/maximo/en/graphite/apps"
 APPS_OUT="${UNIT_DIR}/GRAPHITE/apps"
 
+if [[ "${KIND}" == addon-* && -f "${UNIT_DIR}/.addon-source" && ! -d "${APPS_SRC}" ]]; then
+  # Not every add-on ships Graphite apps.
+  rm -rf "${APPS_OUT}"
+  echo "The add-on ships no Graphite apps."
+  result "Source"         "${UNIT_REL}/SMP (no graphite/apps)"
+  result "Apps unzipped"  "0"
+  result "Apps directory" "—"
+  exit 0
+fi
+if [[ -f "${UNIT_DIR}/.addons-source" ]]; then
+  echo "WARNING: ${UNIT_REL}/SMP still has add-ons layered in by an older version of step 3 — rerun" >&2
+  echo "         scripts/mas-manage-SMP-extract.sh --tag ${TAG} --version ${VERSION} first; these apps include them." >&2
+fi
 if [[ ! -d "${APPS_SRC}" ]]; then
   echo "ERROR: Graphite apps source not found at ${APPS_SRC#"${REPO_ROOT}/"}." >&2
   echo "       Run scripts/mas-manage-SMP-extract.sh --tag ${TAG} --version ${VERSION} first." >&2
