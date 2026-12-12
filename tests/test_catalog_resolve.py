@@ -95,160 +95,125 @@ class AddonTest(unittest.TestCase):
                                          self.ws_dir if ws is None else ws, *specs])
         rows = [line.split("\t") for line in out.getvalue().splitlines()]
         addons = {r[1]: r for r in rows if r[0] == "ADDON"}
-        plan = next(([] if r[1] == "none" else r[1].split() for r in rows if r[0] == "PLAN"), None)
-        return code, addons, plan, rows
+        return code, addons, rows
 
-    def test_health_alone_is_its_extension_and_package(self):
-        code, addons, plan, _ = self.run_addons("health")
+    # ADDON row: 0 ADDON, 1 key, 2 spec, 3 build, 4 image, 5 source, 6 packageDir, 7 product, 8 dependsOn
+
+    def test_health_alone(self):
+        code, addons, rows = self.run_addons("health")
         self.assertEqual(code, 0)
-        self.assertEqual(plan, ["extension:health", "package:health"])
-        self.assertEqual(addons["health"][2], "selected")
-        self.assertEqual(addons["health"][6], "assethealth")
-        self.assertEqual(addons["health"][4], extension("health", "9.2.34"))
+        self.assertEqual(list(addons), ["health"])
+        self.assertEqual(addons["health"][3:], ["9.2.34", extension("health", "9.2.34"), "catalog", "assethealth",
+                                                "IBM Maximo Health", "-"])
 
-    def test_health_is_layered_first_even_when_not_selected(self):
-        _, addons, plan, _ = self.run_addons("utilities")
-        self.assertEqual(plan, ["extension:health", "extension:utilities", "package:utilities"])
-        self.assertEqual(addons["health"][2], "always")
-        self.assertEqual(addons["health"][6], "-")         # no package for the always-on Health
-        self.assertEqual(addons["utilities"][6], "tnd")
+    def test_only_the_selected_add_ons_no_health_and_no_dependencies(self):
+        # The operator's admin build would also layer Health and acm, hse, ...;
+        # each add-on is extracted on its own, so only aviation itself is listed.
+        code, addons, _ = self.run_addons("aviation")
+        self.assertEqual((code, list(addons)), (0, ["aviation"]))
+        self.assertEqual(addons["aviation"][6], "mama")
 
-    def test_dependencies_come_from_the_matrix_row_of_the_pinned_build(self):
-        _, addons, plan, _ = self.run_addons("aviation")
-        self.assertEqual(plan, ["extension:health", "extension:acm", "extension:serviceprovider", "extension:hse",
-                                "extension:transportation", "extension:aviation", "package:aviation"])
-        self.assertEqual(addons["acm"][2], "dependency")
-        self.assertEqual(addons["acm"][3], "9.2.32")       # the release's pinned image, not a matrix version
+    def test_dependencies_are_reported_from_the_matrix_row_of_the_pinned_build(self):
+        _, addons, _ = self.run_addons("aviation", "civil", "utilities")
+        self.assertEqual(addons["aviation"][8], "acm, serviceprovider, hse, transportation")
+        self.assertEqual(addons["civil"][8], "hse, spatial")
+        self.assertEqual(addons["utilities"][8], "-")          # no matrix rows: depends on nothing
 
-    def test_a_selected_dependency_gets_only_its_package_later_and_selection_is_in_operator_order(self):
-        # Built-in order (no target-components-manage.yml): hse comes before civil, not alphabetically.
-        _, addons, plan, _ = self.run_addons("civil", "hse")
-        self.assertEqual(plan, ["extension:health", "extension:hse", "extension:spatial",
-                                "package:hse", "extension:civil", "package:civil"])
-        self.assertEqual(addons["hse"][2], "dependency+selected")
+    def test_selection_keeps_the_listed_order_without_duplicates(self):
+        _, addons, rows = self.run_addons("hse", "civil", "hse", "HSE")
+        self.assertEqual([r[1] for r in rows if r[0] == "ADDON"], ["hse", "civil"])
+        self.assertEqual(addons["hse"][2], "hse")
 
-    def test_the_order_comes_from_the_operator_target_components(self):
-        write(os.path.join(self.ws_dir, "target-components-manage.yml"),
-              "---\ntargetComponents:\n  base:\n    enabled: x\n  utilities:\n    enabled: x\n"
-              "  spatialesri:\n    enabled: x\n  health:\n    enabled: x\n    url: y\n  hse:\n    enabled: x\n"
-              "other:\n  acm: 1\n")
-        self.assertEqual(catalog_resolve.load_component_order(os.path.join(self.ws_dir, "target-components-manage.yml")),
-                         ("utilities", "spatialesri", "health", "hse"))
-        _, _, plan, _ = self.run_addons("hse", "health", "spatialesri", "utilities", "acm")
-        # utilities, spatialesri (built as spatial), health, hse from the file; acm is not in it: last.
-        self.assertEqual(plan, ["extension:utilities", "package:utilities", "extension:spatial", "package:spatial",
-                                "extension:health", "package:health", "extension:hse", "package:hse",
-                                "extension:acm", "package:acm"])
-        # spatial itself is not in this file, so selected by its own key it comes last.
-        _, _, plan, _ = self.run_addons("spatial", "hse")
-        self.assertEqual(plan[-2:], ["extension:spatial", "package:spatial"])
-
-    def test_every_add_on_row_has_eight_non_empty_fields(self):
+    def test_every_add_on_row_has_nine_non_empty_fields(self):
         # The shell reads the rows with IFS=$'\t', which collapses empty fields.
-        _, _, _, rows = self.run_addons("aviation", "civil")
+        _, _, rows = self.run_addons("aviation", "civil", "health", "utilities")
         addon_rows = [r for r in rows if r[0] == "ADDON"]
-        self.assertTrue(addon_rows)
+        self.assertEqual(len(addon_rows), 4)
         for row in addon_rows:
-            self.assertEqual(len(row), 8, row)
+            self.assertEqual(len(row), 9, row)
             self.assertTrue(all(row), row)
-        self.assertEqual({r[1]: r[7] for r in addon_rows}["acm"], "IBM Maximo Asset Configuration Manager")
+        self.assertEqual({r[1]: r[7] for r in addon_rows}["civil"], "IBM Maximo Civil Infrastructure")
 
     def test_health_alone_needs_no_operator_files_when_the_bundle_lists_the_images(self):
-        code, addons, plan, _ = self.run_addons("health", ws="-")
-        self.assertEqual((code, plan), (0, ["extension:health", "package:health"]))
-        self.assertEqual(addons["health"][5], "catalog")
-        self.assertEqual(self.run_addons("hse", ws="-")[0], 3)                       # needs the rules
+        code, addons, _ = self.run_addons("health", ws="-")
+        self.assertEqual((code, addons["health"][5], addons["health"][8]), (0, "catalog", "-"))
+        self.assertEqual(self.run_addons("hse", ws="-")[0], 3)                       # needs the matrix
+        self.assertEqual(self.run_addons("health", "hse", ws="-")[0], 3)
+        self.assertEqual(self.run_addons("all", ws="-")[0], 3)
         self.assertEqual(self.run_addons("health", ws="-", bundle_name="ibm-mas-manage.v9.2.0")[0], 3)  # needs the pins
 
-    def test_the_order_file_parser_skips_comments_and_any_indent(self):
-        path = os.path.join(self.ws_dir, "target-components-manage.yml")
-        write(path, "# header\ntargetComponents:\n# a comment at column 0\n    base:\n        enabled: x\n"
-                    "    hse:\n        enabled: x\n\n    acm:\n        version: y\nnext: 1\n")
-        self.assertEqual(catalog_resolve.load_component_order(path), ("hse", "acm"))
-        write(path, "something: else\n")
-        self.assertIsNone(catalog_resolve.load_component_order(path))
-        _, _, _, rows = self.run_addons("hse")
-        self.assertTrue(any(r[0] == "WARN" for r in rows))
-
-    def test_a_build_without_a_matrix_row_layers_no_dependencies_with_a_warning(self):
+    def test_a_build_without_a_matrix_row_has_unknown_dependencies_with_a_warning(self):
         write(os.path.join(self.ws_dir, "addonverdependency.yaml"), MATRIX.replace("9.2.70", "9.2.69"))
-        _, _, plan, rows = self.run_addons("civil")
-        self.assertEqual(plan, ["extension:health", "extension:civil", "package:civil"])
+        code, addons, rows = self.run_addons("civil", "aviation")
+        self.assertEqual(code, 0)
+        self.assertEqual(addons["civil"][8], "?")
         self.assertTrue(any(r[0] == "WARN" and r[1] == "civil" for r in rows), rows)
-        self.assertFalse(any(r[0] == "WARN" and r[1] != "-" for r in self.run_addons("aviation")[3]))
+        self.assertFalse(any(r[0] == "WARN" and r[1] == "aviation" for r in rows), rows)
+
+    def test_a_release_without_a_matrix_has_no_dependencies(self):
+        os.remove(os.path.join(self.ws_dir, "addonverdependency.yaml"))
+        code, addons, rows = self.run_addons("civil")
+        self.assertEqual((code, addons["civil"][8]), (0, "-"))
+        self.assertFalse(any(r[0] == "WARN" for r in rows), rows)
 
     def test_untagged_bundle_images_take_their_build_from_the_operator_pins(self):
         # 9.1.3 / 9.1.4 style: extension images listed by digest only.
         untagged = [f"{REG}/manage/extension-{k}@{digest(k)}" for k in ("health", "hse")]
         untagged.append(f"{REG}/manage/extension-civil@sha256:" + "9" * 64)    # the operator pins no such digest
         write(os.path.join(self.root, "ibm-mas-manage", "objects", "ibm-mas-manage.v9.2.1.yaml"), bundle("9.2.1", untagged))
-        code, addons, plan, rows = self.run_addons("hse", bundle_name="ibm-mas-manage.v9.2.1")
+        code, addons, rows = self.run_addons("hse", bundle_name="ibm-mas-manage.v9.2.1")
         self.assertEqual(code, 0)
         self.assertEqual(addons["hse"][3:6], ["9.2.0", f"{REG}/manage/extension-hse:9.2.0-amd64@{digest('hse')}", "catalog"])
-        self.assertEqual(plan, ["extension:health", "extension:hse", "package:hse"])
-        self.assertFalse(any(r[0] == "WARN" and r[1] == "civil" for r in rows), rows)   # civil is not layered
-        code, addons, _, rows = self.run_addons("civil", bundle_name="ibm-mas-manage.v9.2.1")
-        self.assertEqual(addons["civil"][3], "?")
+        self.assertFalse(any(r[0] == "WARN" for r in rows), rows)              # civil is not selected
+        code, addons, rows = self.run_addons("civil", bundle_name="ibm-mas-manage.v9.2.1")
+        self.assertEqual((addons["civil"][3], addons["civil"][8]), ("?", "?"))
         self.assertTrue(any(r[0] == "WARN" and r[1] == "civil" for r in rows), rows)
         self.assertEqual(self.run_addons("health", ws="-", bundle_name="ibm-mas-manage.v9.2.1")[0], 3)
         self.assertEqual(catalog_resolve.image_build(untagged[0]), "")
 
-    def test_health_is_layered_unselected_only_when_the_release_template_says_so(self):
-        template = os.path.join(self.ws_dir, "manage-admin-dockerfile.j2")
-        write(template, "{% for addOn in addOns %}{% if addOn.name == 'health' %}{% endif %}{% endfor %}\n")  # 9.0 style
-        self.assertIs(catalog_resolve.load_always_health(template), False)
-        code, addons, plan, rows = self.run_addons("utilities")
-        self.assertEqual(plan, ["extension:utilities", "package:utilities"])
-        self.assertNotIn("health", addons)
-        write(template, "{% set ns = namespace(includehealth = true) -%}\n")                                # 9.1+ style
-        self.assertEqual(self.run_addons("utilities")[2][0], "extension:health")
-
-    def test_a_release_without_health_resolves_to_an_empty_plan_and_one_note(self):
+    def test_a_release_without_the_add_on_is_one_note(self):
         write(os.path.join(self.root, "ibm-mas-manage", "objects", "ibm-mas-manage.v9.2.2.yaml"),
               bundle("9.2.2", [extension("hse", "9.2.45")]))
-        code, addons, plan, rows = self.run_addons("health", bundle_name="ibm-mas-manage.v9.2.2")
-        self.assertEqual((code, addons, plan), (0, {}, []))
-        self.assertIn(["PLAN", "none"], rows)
-        self.assertEqual(sum(r[0] == "NOTE" for r in rows), 1)
+        code, addons, rows = self.run_addons("health", bundle_name="ibm-mas-manage.v9.2.2")
+        self.assertEqual((code, addons), (0, {}))
+        self.assertEqual(rows, [["NOTE", "health", "IBM Maximo Health is not part of Manage 9.2.2"]])
 
     def test_pre_release_versions_sort_numerically(self):
         versions = ["9.2.0-pre.stable-17064", "9.2.0-pre.stable-6856", "9.2.0", "9.1.9"]
         self.assertEqual(sorted(versions, key=catalog_resolve.version_key),
                          ["9.1.9", "9.2.0-pre.stable-6856", "9.2.0-pre.stable-17064", "9.2.0"])
 
-    def test_none_and_all(self):
-        code, addons, plan, _ = self.run_addons("none")
-        self.assertEqual((code, addons, plan), (0, {}, []))
-        code, _, _, rows = self.run_addons("none", "hse")
+    def test_all_and_none(self):
+        code, addons, _ = self.run_addons("all")
+        self.assertEqual((code, set(addons)), (0, set(BUILDS)))
+        self.assertTrue(all(r[2] == "all" for r in addons.values()))
+        # A key selected by `all` and by itself names both (step 2 merges their version specs).
+        _, addons, _ = self.run_addons("all", "health")
+        self.assertEqual(addons["health"][2], "all+health")
+        code, _, rows = self.run_addons("none")
         self.assertEqual(code, 1)
-        self.assertTrue(any(r[0] == "ERROR" for r in rows))
-        _, addons, plan, _ = self.run_addons("all")
-        self.assertEqual(set(addons), set(BUILDS))
-        # Selected Health is not layered up front: dependencies first, then Health leads the selected ones.
-        self.assertNotIn("extension:health", plan[:1])
-        self.assertEqual(plan.count("extension:health"), 1)
-        self.assertEqual([p for p in plan if p.startswith("package:")][0], "package:health")
+        self.assertTrue(any(r[0] == "ERROR" and r[1] == "none" for r in rows))
+
+    def test_spatialesri_selects_the_spatial_image(self):
+        _, addons, _ = self.run_addons("spatialesri")
+        self.assertEqual(list(addons), ["spatial"])
+        self.assertEqual(addons["spatial"][2:4], ["spatialesri", "9.2.45"])
+        _, addons, rows = self.run_addons("spatial", "spatialesri")
+        self.assertEqual([r[1] for r in rows if r[0] == "ADDON"], ["spatial"])
+        self.assertEqual(addons["spatial"][2], "spatial+spatialesri")
 
     def test_unknown_keys_fail_and_keys_of_other_releases_are_notes(self):
-        code, _, _, rows = self.run_addons("hse", "vegm")
+        code, _, rows = self.run_addons("hse", "vegm")
         self.assertEqual(code, 0)
         self.assertIn(["NOTE", "vegm", "IBM Maximo Vegetation Management is not part of Manage 9.2.6"], rows)
-        code, _, plan, rows = self.run_addons("hse", "nosuchaddon")
-        self.assertEqual((code, plan), (1, None))
+        code, addons, rows = self.run_addons("hse", "nosuchaddon")
+        self.assertEqual(code, 1)
+        self.assertIn("hse", addons)
         self.assertTrue(any(r[0] == "ERROR" and r[1] == "nosuchaddon" for r in rows))
 
-    def test_a_missing_dependency_is_an_error(self):
-        os.remove(os.path.join(self.root, "ibm-mas-manage", "objects", "ibm-mas-manage.v9.2.6.yaml"))
-        images = [extension(k, b) for k, b in BUILDS.items() if k != "spatial"]
-        write(os.path.join(self.root, "ibm-mas-manage", "objects", "ibm-mas-manage.v9.2.6.yaml"), bundle("9.2.6", images))
-        code, _, _, rows = self.run_addons("civil")
-        self.assertEqual(code, 1)
-        self.assertTrue(any(r[0] == "ERROR" and r[1] == "spatial" for r in rows))
-
     def test_a_bundle_without_add_on_images_uses_the_operator_pins(self):
-        code, addons, plan, _ = self.run_addons("hse", bundle_name="ibm-mas-manage.v9.2.0")
+        code, addons, _ = self.run_addons("hse", bundle_name="ibm-mas-manage.v9.2.0")
         self.assertEqual(code, 0)
-        self.assertEqual(plan, ["extension:health", "extension:hse", "package:hse"])
         self.assertEqual(addons["hse"][4], f"{REG}/manage/extension-hse:9.2.0-amd64@{digest('hse')}")
         self.assertEqual(addons["hse"][5], "operator")
 

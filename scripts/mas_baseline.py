@@ -18,6 +18,9 @@ Commands:
 Units (one folder each):
   MANAGE/<tag>/manage-<version>/   a Manage version (SMP + Graphite apps), images.yaml manifest
   MANAGE/<tag>/core-<version>/     a MAS core version (Graphite @maximo framework), images.yaml
+  MANAGE/<tag>/addon-<key>-<version>/
+                                   one add-on as Manage <version> pins it (its SMP files and
+                                   Graphite apps, without the Manage SMP), images.yaml
   MANAGE/<tag>/                    older layout: SMP and Graphite of one tag, images by build only
   MANAGE/                          oldest layout: SMP/ and GRAPHITE/ without any provenance
 
@@ -28,6 +31,8 @@ Selectors (SEL):
   <unit id>                    v9-261105-amd64/manage-9.2.6, v9-260527-amd64, legacy
   manage@<version>             Manage operator version (9.2.6)
   core@<version>               MAS core operator version (9.2.6)
+  addon-<key>@<version>        add-on of a Manage version (addon-health@9.2.6)
+  extension-<key>@<build>      add-on image build (extension-health@9.2.34)
   manageadmin@<build>          manageadmin image build (9.1.197)
   graphite@<build>             graphite-configuration image build (1.7.80)
   <APP>@<app version>          a Graphite app version (MANAGEINSPFORM@9.1.90.0)
@@ -47,7 +52,9 @@ import sys
 AREAS = ("apps", "framework", "smp")
 DEFAULT_AREAS = ("apps", "framework")
 MAX_TEXT_BYTES = 5 * 1024 * 1024
-UNIT_DIR = re.compile(r"^(manage|core)-(\d+(?:\.\d+)*)$")
+UNIT_DIR = re.compile(r"^(manage|core|addon-[a-z0-9]+)-(\d+(?:\.\d+)*)$")
+# Add-on keys extracted under another key's folder (step 2: spatialesri uses the spatial image).
+ADDON_ALIASES = {"spatialesri": "spatial"}
 APP_DIR = re.compile(r"^(.+?)__ver-(.+)$")
 IMAGE_BUILD = re.compile(r":(\d+(?:\.\d+)*)(?:-[^@]*)?(?:@|$)")
 
@@ -110,18 +117,21 @@ def image_build(image):
 class Unit:
     def __init__(self, uid, kind, root, provenance):
         self.id = uid
-        self.kind = kind            # manage | core | combined | legacy
+        self.kind = kind            # manage | core | addon | combined | legacy
+        self.addon = None           # the add-on key of an addon unit
         self.root = root
         self.provenance = provenance  # manifest | image-marker | unknown
         self.version = None
         self.tag = None
         self.images = {}
-        self.addons = []            # add-ons layered over the SMP (images.yaml addons)
+        self.addons = []            # add-ons an older mas-agent layered over the SMP (images.yaml addons)
         self.apps = {}
         self.packages = {}
         self.problems = []
 
     def addon_label(self):
+        if self.addon:
+            return self.addon
         if not self.addons:
             return "-"
         keys = [a.get("key", "?") for a in self.addons]
@@ -141,6 +151,9 @@ class Unit:
         return "incomplete" if self.problems else "complete"
 
     def label(self):
+        if self.version and self.addon:
+            build = self.builds.get("extension")
+            return f"addon {self.addon} {self.version}" + (f" (build {build})" if build else "")
         if self.version:
             return f"{self.kind} {self.version}"
         builds = self.builds
@@ -160,7 +173,7 @@ class Unit:
 
     def to_json(self, details=False):
         data = {
-            "id": self.id, "kind": self.kind, "tag": self.tag, "version": self.version,
+            "id": self.id, "kind": self.kind, "tag": self.tag, "version": self.version, "addon": self.addon,
             "provenance": self.provenance, "status": self.status, "problems": self.problems,
             "images": self.images, "builds": self.builds, "path": self.root,
             "areas": [area for area in AREAS if self.has_area(area)],
@@ -213,8 +226,10 @@ def check_marker(unit, marker_name, image_key, area, step):
 
 
 def load_versioned(path, tag, kind, dirname):
-    unit = Unit(f"{tag}/{dirname}", kind, path, "manifest")
+    addon = kind[len("addon-"):] if kind.startswith("addon-") else None
+    unit = Unit(f"{tag}/{dirname}", "addon" if addon else kind, path, "manifest")
     unit.tag = tag
+    unit.addon = addon
     unit.version = UNIT_DIR.match(dirname).group(2)
     manifest_file = os.path.join(path, "images.yaml")
     if os.path.isfile(manifest_file):
@@ -222,13 +237,25 @@ def load_versioned(path, tag, kind, dirname):
         for key in ("manageadmin", "graphite"):
             if manifest.get(key):
                 unit.images[key] = manifest[key]
+        if addon and manifest.get("image"):
+            unit.images["extension"] = manifest["image"]
         unit.addons = manifest.get("addons", [])
+        if manifest.get("addonPlan", "none") != "none" or os.path.exists(os.path.join(path, ".addons-source")):
+            unit.problems.append("add-ons layered into this SMP by an older mas-agent "
+                                 "(rerun scripts/mas-manage-SMP-extract.sh)")
         if manifest.get("version") and manifest["version"] != unit.version:
             unit.problems.append(f"images.yaml version {manifest['version']} does not match folder name")
+        if addon and manifest.get("addon") and manifest["addon"] != addon:
+            unit.problems.append(f"images.yaml addon {manifest['addon']} does not match folder name")
     else:
         unit.provenance = "unknown"
         unit.problems.append("images.yaml missing: provenance unknown")
-    if kind == "manage":
+    if addon:
+        check_marker(unit, ".addon-source", "extension", "smp", "scripts/mas-manage-SMP-extract.sh")
+        shipped = os.path.join(unit.area_root("smp"), "maximo", "tools", "maximo", "en", "graphite", "apps")
+        if os.path.isdir(shipped) and not unit.has_area("apps"):
+            unit.problems.append("Graphite apps not unzipped (run scripts/mas-manage-graphite-extract.sh)")
+    elif kind == "manage":
         check_marker(unit, ".smp-source", "manageadmin", "smp", "scripts/mas-manage-SMP-extract.sh")
         if unit.has_area("smp") and not unit.has_area("apps"):
             unit.problems.append("Graphite apps not unzipped (run scripts/mas-manage-graphite-extract.sh)")
@@ -291,6 +318,13 @@ def select(units, selector):
         lower = key.lower()
         if lower in ("manage", "core"):
             matches = [u for u in units if u.kind == lower and u.version == value]
+        elif lower.startswith(("addon-", "extension-")):
+            addon = lower.split("-", 1)[1]
+            addon = ADDON_ALIASES.get(addon, addon)
+            if lower.startswith("addon-"):
+                matches = [u for u in units if u.addon == addon and u.version == value]
+            else:
+                matches = [u for u in units if u.addon == addon and u.builds.get("extension") == value]
         elif lower in ("manageadmin", "graphite"):
             matches = [u for u in units if u.builds.get(lower) == value]
         else:

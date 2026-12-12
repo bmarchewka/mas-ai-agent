@@ -39,7 +39,8 @@ container:
 #   9.2.4    that exact version
 # Omitting manage or core (or leaving the tag empty) means [latest].
 # MAS core 9.0 and older ships no Graphite: such core items are skipped.
-# Each version lands in MANAGE/<tag>/manage-<version>/ or MANAGE/<tag>/core-<version>/.
+# Each version lands in MANAGE/<tag>/manage-<version>/ or MANAGE/<tag>/core-<version>/
+# (add-ons below: MANAGE/<tag>/addon-<key>-<version>/).
 # See what a catalog offers (versions, and the add-on builds of each Manage
 # channel): bash scripts/mas-manage-resolve-image.sh --list-versions
 # Example (in config.local.yaml):
@@ -53,25 +54,27 @@ container:
 # The legacy form operatorTag: [tag, ...] still works and means [latest] for
 # both lists.
 #
-# addons: the Manage add-ons and industry solutions whose files are layered over
-# the SMP of every Manage version of the tag (step 3), the way the Manage
-# operator builds the server image. Each add-on is a manage/extension-<key>
-# image; its build is the one the Manage version pins, so the Manage version
-# decides the add-on version. Items are the keys listed below (uncomment the
-# lines you need), or:
-#   all    every add-on the Manage version ships (icd alone is a 1.4 GiB image)
-#   none   no add-on at all: the manageadmin SMP only
-# Omitting addons (or leaving it empty) means [health].
-# Like the operator, step 3 also layers:
-#   - Health, always from Manage 9.1 (listing health also applies its package,
-#     as an activated Health does)
-#   - the add-ons a selected one needs (read from the operator, e.g.
-#     aviation -> acm, hse, serviceprovider, transportation;
-#     civil -> hse, spatial; icd -> serviceprovider)
-# and applies the selected add-ons in the operator's order (health, acm, hse,
-# oilandgas, aviation, ...), not the order listed here. An add-on a Manage version
-# does not ship is skipped with a note. MANAGE/<tag>/manage-<version>/images.yaml
-# records every add-on image with its digest.
+# addons: the Manage add-ons and industry solutions to extract (step 3), each
+# into its own folder MANAGE/<tag>/addon-<key>-<version>/ — never mixed into the
+# Manage SMP. Each add-on is a manage/extension-<key> image, pinned per Manage
+# version: a key maps to a list of Manage versions (same items as manage:
+# latest, a channel such as 9.2.x, or an exact version), independent of the
+# manage list. Manage 9.2.6 pins e.g. health 9.2.34, so
+#   health: [latest, 9.1.x]   -> addon-health-9.2.6/ and addon-health-9.1.27/
+#                                (in catalog v9-261105-amd64: 9.1.27 is the newest 9.1.x)
+# The folder holds the add-on's files at their SMP paths (extension.zip
+# unzipped into SMP/maximo, then its package.zip into SMP/maximo/tools/maximo,
+# as the Manage operator applies them) and, after step 4, its Graphite apps.
+# The keys and their products are listed below (uncomment the lines you need);
+# `all: [<versions>]` extracts every add-on those versions ship. Other forms:
+#   health:                 a key without versions takes the tag's manage list
+#   addons: [health, hse]   the same, for each key listed
+#   addons: none            no add-on at all
+# Omitting addons (or leaving it empty) means health with the manage list
+# (here [latest], as set below).
+# Only the listed add-ons are extracted: the add-ons one of them needs (e.g.
+# civil -> hse, spatial) are named in its images.yaml (dependsOn), not added.
+# An add-on a Manage version does not ship is skipped with a note.
 catalog:
   operatorImage: icr.io/cpopen/ibm-maximo-operator-catalog
   operators:
@@ -79,28 +82,28 @@ catalog:
       manage: [latest]
       core: [latest]
       addons:
-        - health              # IBM Maximo Health
-        # - acm               # IBM Maximo Asset Configuration Manager
-        # - aip               # IBM Maximo Asset Investment Planning
-        # - aviation          # IBM Maximo Aviation
-        # - civil             # IBM Maximo Civil Infrastructure
-        # - collaborate       # IBM Maximo Collaborate (Manage 9.2)
-        # - envizi            # IBM Maximo Connector for Envizi Applications
-        # - hse               # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
-        # - icd               # IBM Maximo IT
-        # - nuclear           # IBM Maximo Nuclear
-        # - oilandgas         # IBM Maximo Oil and Gas
-        # - oracleadapter     # IBM Maximo Connector for Oracle Applications
-        # - sapadapter        # IBM Maximo Connector for SAP Applications
-        # - serviceprovider   # IBM Maximo Service Provider
-        # - spatial           # IBM Maximo Spatial
-        # - spatialesri       # IBM Maximo Spatial with Esri (layers the spatial image)
-        # - strategize        # IBM Maximo Reliability Strategies
-        # - transportation    # IBM Maximo Transportation
-        # - tririga           # IBM Maximo Integration for TRIRIGA
-        # - utilities         # IBM Maximo Utilities
-        # - vegm              # IBM Maximo Vegetation Management (Manage 9.1)
-        # - workday           # IBM Maximo Connector for Workday Applications
+        health: [latest]              # IBM Maximo Health
+        # acm:             [latest]   # IBM Maximo Asset Configuration Manager
+        # aip:             [latest]   # IBM Maximo Asset Investment Planning
+        # aviation:        [latest]   # IBM Maximo Aviation
+        # civil:           [latest]   # IBM Maximo Civil Infrastructure
+        # collaborate:     [latest]   # IBM Maximo Collaborate (Manage 9.2)
+        # envizi:          [latest]   # IBM Maximo Connector for Envizi Applications
+        # hse:             [latest]   # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
+        # icd:             [latest]   # IBM Maximo IT
+        # nuclear:         [latest]   # IBM Maximo Nuclear
+        # oilandgas:       [latest]   # IBM Maximo Oil and Gas
+        # oracleadapter:   [latest]   # IBM Maximo Connector for Oracle Applications
+        # sapadapter:      [latest]   # IBM Maximo Connector for SAP Applications
+        # serviceprovider: [latest]   # IBM Maximo Service Provider
+        # spatial:         [latest]   # IBM Maximo Spatial
+        # spatialesri:     [latest]   # IBM Maximo Spatial with Esri (the spatial image)
+        # strategize:      [latest]   # IBM Maximo Reliability Strategies
+        # transportation:  [latest]   # IBM Maximo Transportation
+        # tririga:         [latest]   # IBM Maximo Integration for TRIRIGA
+        # utilities:       [latest]   # IBM Maximo Utilities
+        # vegm:            [latest]   # IBM Maximo Vegetation Management (Manage 9.1)
+        # workday:         [latest]   # IBM Maximo Connector for Workday Applications
 
 masManage:
   # Run step 5 (DB schema DDL + selected table data export)?

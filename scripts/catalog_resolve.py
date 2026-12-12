@@ -42,25 +42,22 @@ Usage:
       prints the Manage workspace operator image (manage/ibm-mas-manage-ws) or the
       Manage operator image a bundle lists; nothing when it lists none.
   catalog_resolve.py addons ROOT BUNDLE WS_DIR [--registry R] SPEC [SPEC ...]
-      Manage add-ons (industry solutions) of one Manage bundle: which add-on
-      images the Manage operator's admin build layers over manageadmin, in its
-      order. SPEC is an add-on key (health, hse, ...), `all` or `none`. WS_DIR
-      holds files of the release's ibm-mas-manage-ws image: the managebuild
-      vars images-with-digests.yml (add-on digests, used when the bundle does
-      not list them) and addonverdependency.yaml (the dependency matrix,
-      optional), the workspace vars target-components-manage.yml (the order
-      the operator hands the add-ons to its build in, optional) and the
-      managebuild template manage-admin-dockerfile.j2 (whether the release
-      layers Health unselected, optional).
+      Manage add-ons (industry solutions) of one Manage bundle: the
+      manage/extension-<key> image that Manage version pins for each SPEC (an
+      add-on key such as health or hse, or `all`). WS_DIR holds files of the
+      release's ibm-mas-manage-ws image: the managebuild vars
+      images-with-digests.yml (add-on images, used when the bundle does not list
+      them or lists them by digest only) and addonverdependency.yaml (which
+      add-ons an add-on needs, for information; optional).
       WS_DIR `-` (no such files): exit code 3 unless SPEC is health alone and
       the bundle lists Health's image with its tag — the one case that needs
-      none of them.
+      neither file (Health depends on no other add-on).
       prints TSV rows:
-        ADDON<TAB>key<TAB>role<TAB>build<TAB>image<TAB>source<TAB>packageDir<TAB>product
-                                                      (packageDir `-`: no package layer)
-        PLAN<TAB>extension:<key> package:<key> ...   (the layers, in order; `none`: nothing to layer)
+        ADDON<TAB>key<TAB>specs<TAB>build<TAB>image<TAB>source<TAB>packageDir<TAB>product<TAB>dependsOn
+                  (specs: the SPECs that selected the key, joined with `+`, e.g. all+health;
+                   build `?`: unknown; dependsOn `-`: none, `?`: unknown)
         NOTE<TAB>spec<TAB>message                     (not part of this release)
-        WARN<TAB>-<TAB>message
+        WARN<TAB>key<TAB>message
         ERROR<TAB>spec<TAB>message
       exit code 1 if any spec failed.
 """
@@ -122,23 +119,13 @@ ADDON_PACKAGE_DIRS = {
     "anywhere": "anywhereadmin_pmp",
 }
 
-# Since 9.1 the admin build layers Health in every Manage image, selected or
-# not (the `includehealth` logic of its manage-admin-dockerfile.j2; 9.0 layers
-# Health only when selected).
-ALWAYS_ADDON = "health"
+# The add-on Health alone needs nothing from the Manage operator's files: it
+# depends on no other add-on (see addonverdependency.yaml).
+HEALTH = "health"
 
-# Keys the operator accepts that build another add-on's image: spatialesri
-# (Spatial with Esri) is built as spatial, at spatialesri's place in the order.
+# Keys the operator accepts that use another add-on's image: spatialesri
+# (Spatial with Esri) is built from the spatial image.
 ADDON_ALIASES = {"spatialesri": "spatial"}
-
-# The order the Manage operator hands the enabled add-ons to its admin build:
-# the key order of targetComponents in roles/workspace/vars/
-# target-components-manage.yml (read per release; this order, the union of the
-# 9.0–9.3 files, is the fallback when a release's file cannot be read). Add-ons
-# missing from it come last, by key.
-ADDON_ORDER = ("health", "acm", "hse", "oilandgas", "aviation", "serviceprovider", "transportation",
-               "nuclear", "spatial", "strategize", "utilities", "oracleadapter", "sapadapter", "civil",
-               "anywhere", "workday", "tririga", "envizi", "icd", "spatialesri", "aip", "vegm", "collaborate")
 
 ADDON_IMAGE_RE = re.compile(
     r"^\s*-?\s*image:\s*(\S+/manage/extension-([a-z0-9]+)(?::[^@\s]+)?@sha256:[0-9a-f]{64})\s*$", re.M)
@@ -183,7 +170,7 @@ class Package:
         self.default_channel = None
         pkg = os.path.join(self.dir, "package.yaml")
         if os.path.isfile(pkg):
-            m = re.search(r"^defaultChannel:\s*(\S+)", open(pkg).read(), re.M)
+            m = re.search(r"^defaultChannel:\s*(\S+)", _read(pkg), re.M)
             self.default_channel = m[1].strip("'\"") if m else None
 
         # channel name -> [bundle names in file order]
@@ -191,7 +178,7 @@ class Package:
         for fname in os.listdir(self.dir):
             if not (fname.startswith("channel") and fname.endswith(".yaml")):
                 continue
-            text = open(os.path.join(self.dir, fname)).read()
+            text = _read(os.path.join(self.dir, fname))
             m = re.search(r"^name:\s*(\S+)", text, re.M)
             if not m:
                 continue
@@ -211,7 +198,7 @@ class Package:
         found = None
         path = os.path.join(self.dir, "objects", bundle + ".yaml")
         if os.path.isfile(path):
-            lines = open(path).read().splitlines()
+            lines = _read(path).splitlines()
             for i, line in enumerate(lines):
                 if re.match(r"^\s+name:\s+" + re.escape(self.prefix), line):
                     for j in range(i - 1, max(i - 3, -1), -1):
@@ -232,7 +219,7 @@ class Package:
         if os.path.isfile(path):
             prefix = re.escape(OPERATOR_IMAGES[self.kind])
             m = re.search(r"^\s*-?\s*image:\s*(" + prefix + r"sha256:[0-9a-f]{64})\s*$",
-                          open(path).read(), re.M)
+                          _read(path), re.M)
             found = m[1] if m else None
         self._operators[bundle] = found
         return found
@@ -400,140 +387,53 @@ def load_matrix(path):
     return matrix
 
 
-def load_component_order(path):
-    """target-components-manage.yml -> add-on keys in targetComponents key order.
-
-    base is not an add-on; spatialesri keeps its own place (see ADDON_ALIASES).
-    None when the file is missing or unreadable.
-    """
-    if not os.path.isfile(path):
-        return None
-    order, inside, indent = [], False, None
-    for line in _read(path).splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not line[0].isspace():
-            if inside:
-                break
-            inside = re.match(r"^targetComponents:\s*$", line) is not None
-            continue
-        if not inside:
-            continue
-        width = len(line) - len(line.lstrip())
-        if indent is None:
-            indent = width
-        if width != indent:
-            continue
-        m = re.match(r"^\s*([a-z0-9]+):", line)
-        if m and m[1] != "base" and m[1] not in order:
-            order.append(m[1])
-    return tuple(order) or None
-
-
-def load_always_health(path):
-    """manage-admin-dockerfile.j2 -> True when it layers Health unselected
-    (its `includehealth` logic), False when not, None when missing."""
-    if not os.path.isfile(path):
-        return None
-    return "includehealth" in _read(path)
-
-
 def _base_version(version):
     return re.split(r"[_-]", version, maxsplit=1)[0]
 
 
 def addon_dependencies(matrix, key, build):
-    """Add-ons the admin build layers before KEY at BUILD: the dependency keys of
-    the matrix rows for that build (manage-admin-dockerfile.j2). The build always
-    uses the release's own pinned image of each dependency."""
+    """The add-ons KEY at BUILD needs (the dependency keys of its matrix rows,
+    matched as the Manage operator's admin build matches them), or None when the
+    matrix has rows for KEY but none for BUILD."""
     newversion = None
     if "-pre." in build:
         major, minor, patch = (build.split("-")[0].split(".") + ["0", "0", "0"])[:3]
         p = int(patch) if patch.isdigit() else 0
         newversion = f"{major}.{minor}.{p - 1 if p > 0 else p}"
-    deps = []
+    deps, matched = [], False
     for row in matrix.get(key, []):
         version = row.get("version", "")
         if version == build or version == newversion or _base_version(version) == _base_version(build):
-            deps.extend(k for k in row if k != "version")
+            matched = True
+            deps.extend(k for k in row if k != "version" and k not in deps)
+    if matrix.get(key) and not matched:
+        return None
     return deps
 
 
-def addon_plan(offered, specs, matrix, release, catalog_keys=(), order=ADDON_ORDER, always_health=True):
-    """-> (layers, roles, notes, errors) for the selected add-on SPECs.
+def select_addons(offered, specs, release, catalog_keys=()):
+    """-> ([(specs, key)], notes, errors) for the requested add-on SPECs.
 
-    layers: [(op, key)] with op extension (unzip /extension.zip over SMP/maximo)
-    or package (unzip tools/maximo/en/<dir>/package.zip into tools/maximo), in
-    the order of the Manage operator's admin build:
-      1. Health's extension, unless Health is selected (then it comes in 3.) —
-         only when ALWAYS_HEALTH (the release's build layers Health always)
-      2. the extensions of the dependencies of the selected add-ons
-      3. each selected add-on in ORDER (the order the operator hands the
-         enabled components to its build in): its extension unless already
-         layered as a dependency, then its package
+    SPEC is an add-on key or `all` (every add-on the release ships); an alias
+    (spatialesri) selects the image it is built from (spatial). specs lists
+    every SPEC that selected the key, in the order given.
     """
-    notes, errors, selected, place = [], [], [], {}
-    lowered = list(dict.fromkeys(s.strip().lower() for s in specs if s.strip()))
-    if "none" in lowered:
-        if len(lowered) > 1:
-            errors.append(("none", "`none` cannot be combined with other add-ons"))
-        return [], {}, notes, errors
+    picked, notes, errors = {}, [], []
     known = set(ADDON_PRODUCTS) | set(ADDON_ALIASES) | set(offered) | set(catalog_keys)
-
-    def note(key, message):
-        if (key, message) not in notes:
-            notes.append((key, message))
-
-    for spec in lowered:
+    for spec in dict.fromkeys(s.strip().lower() for s in specs if s.strip()):
         key = ADDON_ALIASES.get(spec, spec)
         if spec == "all":
-            selected.extend(offered)
+            for k in sorted(offered):
+                picked.setdefault(k, []).append(spec)
+        elif spec == "none":
+            errors.append((spec, "`none` is not an add-on key (set addons: none to select no add-on)"))
         elif key in offered:
-            selected.append(key)
-            # An alias takes its own place in the order unless the key itself is selected.
-            if spec == key or key not in place:
-                place[key] = spec if key not in lowered else key
+            picked.setdefault(key, []).append(spec)
         elif spec in known:
-            note(spec, f"{ADDON_PRODUCTS.get(key, key)} is not part of Manage {release}")
+            notes.append((spec, f"{ADDON_PRODUCTS.get(key, key)} is not part of Manage {release}"))
         else:
             errors.append((spec, f"unknown add-on key '{spec}'; keys: {', '.join(sorted(known))}"))
-    rank = {key: i for i, key in enumerate(order or ADDON_ORDER)}
-    selected = sorted(set(selected), key=lambda k: (rank.get(place.get(k, k), len(rank)), k))
-
-    deps = []
-    for key in selected:
-        for dep in addon_dependencies(matrix, key, image_build(offered[key])):
-            if dep not in deps:
-                deps.append(dep)
-    for dep in deps:
-        if dep not in offered:
-            errors.append((dep, f"required by {', '.join(k for k in selected if dep in addon_dependencies(matrix, k, image_build(offered[k])))} "
-                                f"but not part of Manage {release}"))
-    if errors:
-        return [], {}, notes, errors
-
-    layers, roles = [], {}
-
-    def role(key, name):
-        roles.setdefault(key, [])
-        if name not in roles[key]:
-            roles[key].append(name)
-
-    if always_health and (ALWAYS_ADDON not in selected or ALWAYS_ADDON in deps):
-        if ALWAYS_ADDON in offered:
-            layers.append(("extension", ALWAYS_ADDON))
-            role(ALWAYS_ADDON, "always")
-        else:
-            note(ALWAYS_ADDON, f"{ADDON_PRODUCTS[ALWAYS_ADDON]} is not part of Manage {release}")
-    for dep in deps:
-        layers.append(("extension", dep))
-        role(dep, "dependency")
-    for key in selected:
-        if key not in deps:
-            layers.append(("extension", key))
-        layers.append(("package", key))
-        role(key, "selected")
-    return layers, roles, notes, errors
+    return [(names, key) for key, names in picked.items()], notes, errors
 
 
 def cmd_bundle_image(root, bundle, which):
@@ -561,13 +461,13 @@ def cmd_addons(root, bundle, ws_dir, args):
     offered, source = bundle_addons(pkg, bundle), "catalog"
     unknown_build = set()
     if ws_dir == "-":
-        # Without the operator's files: only Health alone needs neither the
-        # dependency matrix, the order nor the build template — and only when the
-        # bundle lists Health's image with its tag (the build).
-        if ({s.strip().lower() for s in args} - {ALWAYS_ADDON}
-                or not image_build(offered.get(ALWAYS_ADDON, ""))):
+        # Without the operator's files: only Health alone needs neither the pinned
+        # images nor the dependency matrix — and only when the bundle lists
+        # Health's image with its tag (the build).
+        if ({s.strip().lower() for s in args} - {HEALTH}
+                or not image_build(offered.get(HEALTH, ""))):
             return 3
-        matrix, order, always_health = {}, None, True
+        matrix = None
     else:
         pinned = ws_addons(os.path.join(ws_dir, "images-with-digests.yml"), registry)
         if not offered:
@@ -583,38 +483,27 @@ def cmd_addons(root, bundle, ws_dir, args):
             else:
                 unknown_build.add(key)
         matrix = load_matrix(os.path.join(ws_dir, "addonverdependency.yaml"))
-        order_file = os.path.join(ws_dir, "target-components-manage.yml")
-        order = load_component_order(order_file)
-        if order is None:
-            print("\t".join(["WARN", "-", f"cannot read the add-on order ({os.path.basename(order_file)}); "
-                                           "using the built-in order"]))
-        always_health = load_always_health(os.path.join(ws_dir, "manage-admin-dockerfile.j2"))
-        if always_health is None:
-            always_health = version_key(release) >= version_key("9.1.0")
-            print("\t".join(["WARN", "-", "cannot read the admin build template (manage-admin-dockerfile.j2); "
-                                           f"assuming Health is {'always' if always_health else 'only when selected'} "
-                                           f"layered in Manage {release}"]))
-    layers, roles, notes, errors = addon_plan(offered, args, matrix, release, catalog_addon_keys(pkg), order,
-                                              always_health)
-    for key in dict.fromkeys(k for _, k in layers):
+    picked, notes, errors = select_addons(offered, args, release, catalog_addon_keys(pkg))
+    for names, key in picked:
+        spec = "+".join(names)
+        build = image_build(offered[key])
         if key in unknown_build:
             print("\t".join(["WARN", key, f"{offered[key]} has no tag and the operator pins another digest; "
                                            "its build and dependencies are unknown"]))
-    for key in dict.fromkeys(k for op, k in layers if op == "package"):
-        # The operator matches a dependency row by the add-on's exact build and
-        # silently layers no dependencies without one; say so.
-        if matrix.get(key) and not addon_dependencies(matrix, key, image_build(offered[key])):
-            versions = ", ".join(str(r.get("version")) for r in matrix[key])
-            print("\t".join(["WARN", key, f"{key} {image_build(offered[key])} has no row in the dependency matrix "
-                                           f"(rows: {versions}); like the operator, no dependencies are layered"]))
-    if not errors:
-        for key in dict.fromkeys(k for _, k in layers):
-            # "-" for no package: an empty field would collapse in a shell `IFS=$'\t' read`.
-            pkg_dir = ADDON_PACKAGE_DIRS.get(key, key) if ("package", key) in layers else "-"
-            print("\t".join(["ADDON", key, "+".join(roles[key]), image_build(offered[key]) or "?", offered[key],
-                             source, pkg_dir, ADDON_PRODUCTS.get(key, key)]))
-        # "none": resolved, nothing to layer (an empty field would read as "not resolved").
-        print("\t".join(["PLAN", " ".join(f"{op}:{key}" for op, key in layers) or "none"]))
+        if matrix is None:
+            deps = []        # Health (the fast path) depends on nothing
+        elif key in unknown_build:
+            deps = None
+        else:
+            deps = addon_dependencies(matrix, key, build)
+            if deps is None:
+                versions = ", ".join(str(r.get("version")) for r in matrix[key])
+                print("\t".join(["WARN", key, f"{key} {build} has no row in the dependency matrix "
+                                               f"(rows: {versions}); its dependencies are unknown"]))
+        # "-" for an empty field: it would collapse in a shell `IFS=$'\t' read`.
+        depends = "?" if deps is None else (", ".join(deps) or "-")
+        print("\t".join(["ADDON", key, spec, build or "?", offered[key], source,
+                         ADDON_PACKAGE_DIRS.get(key, key), ADDON_PRODUCTS.get(key, key), depends]))
     for spec, message in notes:
         print("\t".join(["NOTE", spec, message]))
     for spec, message in errors:
@@ -709,7 +598,7 @@ def _norm(version):
 
 
 def cmd_lookup(path, mode, args):
-    lines = open(path).read().splitlines()
+    lines = _read(path).splitlines()
     if mode == "map" and len(args) == 2:
         block = _blocks(lines, "supportedImages").get(args[0], [])
         for line in block:

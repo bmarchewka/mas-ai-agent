@@ -48,7 +48,7 @@ ready to diff against your customizations or against each other.
 | **A container engine** (running) — Docker **or** Podman | Every step runs inside containers | `docker --version` / `podman --version` |
 | **`cp.icr.io` login** | The `manageadmin`, `graphite` and add-on (`extension-*`) images are IBM-entitled | `docker login cp.icr.io` (or `podman login cp.icr.io`) — username `cp`, password = your IBM entitlement key |
 | **`yq` (mikefarah) or `python3`** | Reading and merging the config files, writing `MANAGE/status.yaml` — either one is enough | `yq --version` / `python3 --version` |
-| **`unzip`** | Layering the add-ons (step 3) and unpacking the Graphite app definitions (step 4) | `unzip -v` |
+| **`unzip`** | Unpacking the add-ons (step 3) and the Graphite app definitions (step 4) | `unzip -v` |
 | `python3` *(optional)* | Resolving versions in the operator catalog (step 2). Without it, step 2 runs the resolver in a throwaway `python:3.12-slim-bookworm` container | `python3 --version` |
 | **Network access to the Maximo DB** | Only when `masManage.export: true` — step 5 connects directly to your database (often needs VPN) | `nc -z -w 5 <db-host> <db-port>` |
 
@@ -68,7 +68,7 @@ anonymous access; the registry refuses an unauthenticated pull outright:
 
 > `unauthorized: Authorization required` — IBM Container Registry
 
-So before steps 3–4 — and step 2 when it selects add-ons beyond Health or traces an older catalog — you
+So before steps 3–4 — and step 2 when it selects add-ons other than Health or traces an older catalog — you
 authenticate once (the login is cached until the key expires or you log out):
 
 ```bash
@@ -157,7 +157,9 @@ catalog:
     v9-261105-amd64:
       manage: [9.2.x, 9.1.x]         # Manage operator versions -> SMP + Graphite apps
       core:   [9.2.x, 9.1.x]         # MAS core versions        -> Graphite @maximo framework
-      addons: [health, hse]          # Manage add-ons layered over the SMP (default: [health])
+      addons:                        # Manage add-ons, each into its own folder (default: health)
+        health: [latest, 9.1.x]      #   per add-on the Manage versions whose build you want
+        hse: [9.2.x]
 ```
 
 | Field | Meaning |
@@ -166,7 +168,7 @@ catalog:
 | `operators.<tag>` | One entry per catalog release tag. Each tag is a monthly snapshot of which Manage / MAS versions IBM ships. |
 | `operators.<tag>.manage` | Manage operator versions (package `ibm-mas-manage`) to extract. Each gets the SMP tree (step 3) and its Graphite app definitions (step 4). |
 | `operators.<tag>.core` | MAS core versions (package `ibm-mas`) to extract. Each gets the Graphite `@maximo` framework (step 4) — Graphite ships with MAS core, not with Manage. |
-| `operators.<tag>.addons` | Manage add-ons and industry solutions layered over the SMP of every Manage version of the tag (step 3), as the Manage operator builds the server image. Default `[health]`. [Details](#add-ons-and-industry-solutions). |
+| `operators.<tag>.addons` | Manage add-ons and industry solutions to extract (step 3), each with its own list of Manage versions and each into its own folder `MANAGE/<tag>/addon-<key>-<version>/`. Default: `health` for the `manage` versions. [Details](#add-ons-and-industry-solutions). |
 
 Each `manage` / `core` item can be:
 
@@ -229,45 +231,55 @@ The older `operatorTag: [v9-260827-amd64, ...]` form still works and means `late
 
 Each Manage add-on or industry solution (Health, HSE, Utilities, Aviation, ...) ships as its own image,
 `cp.icr.io/cp/manage/extension-<key>`, holding a single `/extension.zip` laid out relative to
-`/opt/IBM/SMP/maximo`. Every Manage operator release pins one build of each add-on, so **the Manage
-version decides the add-on version** — the build is the one that Manage version installs. The Manage
-operator builds the server image by unzipping the selected add-ons over the `manageadmin` SMP; step 3
-does the same, so `SMP/` (and the Graphite apps of step 4) contain what a server with those add-ons runs.
+`/opt/IBM/SMP/maximo`. Every Manage operator release pins one build of each add-on, so **a Manage
+version names an add-on version** — Manage 9.2.6 pins e.g. Health 9.2.34. Step 3 extracts every add-on
+into **its own folder**, next to the Manage folders and never mixed into a Manage SMP:
 
-`addons` takes the keys listed (with product names) in `config.defaults.yaml` and
-`config.local.example.yaml` — uncomment the ones you need — or:
+```
+MANAGE/<tag>/addon-<key>-<Manage version>/
+  SMP/maximo/...        the add-on's files at the paths they have in a Manage SMP
+  GRAPHITE/apps/...     the Graphite apps the add-on ships (step 4; not every add-on has some)
+  images.yaml           image, digest, build, product, dependsOn, what was unzipped
+```
 
-| Item | Meaning |
+The folder holds `extension.zip` unzipped into `SMP/maximo`, then the add-on's own
+`tools/maximo/en/<dir>/package.zip` unzipped into `SMP/maximo/tools/maximo` — the two steps the Manage
+operator applies per add-on. To see an add-on as a server has it, read its folder on top of the Manage
+folder of the same version.
+
+`addons` maps each add-on key (listed with product names in `config.defaults.yaml` and
+`config.local.example.yaml` — uncomment the ones you need) to a list of **Manage versions**, with the
+same items as `manage` (`latest`, a channel such as `9.2.x`, an exact version) and independent of the
+`manage` list:
+
+```yaml
+addons:
+  health: [latest, 9.1.x]   # addon-health-9.2.6/ and addon-health-9.1.27/
+  serviceprovider: [9.2.6]  # addon-serviceprovider-9.2.6/
+```
+
+| Form | Meaning |
 |------|---------|
-| `health` (also when `addons` is omitted or empty) | IBM Maximo Health — the default. |
-| `<key>` (`hse`, `utilities`, `aviation`, ...) | That add-on, in the build the Manage version pins. A key the Manage version does not ship (e.g. `vegm` on 9.2, `collaborate` on 9.1) is skipped with a note; an unknown key fails. `spatialesri` (Spatial with Esri) layers the `spatial` image, as the operator does. |
-| `all` | Every add-on the Manage version ships (`icd` alone is a 1.4 GiB image). |
-| `none` | No add-on at all — the `manageadmin` SMP only, as before add-on support. (A Manage 9.1+ server always has Health; `none` leaves it out on purpose.) |
+| `<key>: [<versions>]` | That add-on in the build each listed Manage version pins. A version that does not ship the key (e.g. `vegm` on 9.2, `collaborate` on 9.1) is skipped with a note; an unknown key fails. `spatialesri` (Spatial with Esri) extracts the `spatial` image, as the operator builds it, into `addon-spatial-<version>/` (one folder when both are listed). |
+| `<key>:` (no versions) | The tag's `manage` versions. |
+| `all: [<versions>]` | Every add-on those Manage versions ship (`icd` alone is a 1.4 GiB image). |
+| `addons: [health, hse]` | The list form: each key with the tag's `manage` versions. |
+| `addons: none` | No add-on at all. |
+| omitted or empty | `health` with the tag's `manage` versions — the default. |
 
-Like the operator's admin build (`manage-admin-dockerfile.j2` in the `ibm-mas-manage-ws` image), step 3:
+Only the listed add-ons are extracted. The Manage operator's admin build adds more to a server image
+(Health in every Manage 9.1+ server, and the add-ons a selected one depends on, e.g. `aviation` →
+`acm`, `serviceprovider`, `hse`, `transportation`; `civil` → `hse`, `spatial`); list those yourself if
+you need them. Each add-on's `images.yaml` names its dependencies (`dependsOn`), read from the release's
+`addonverdependency.yaml`.
 
-1. layers **Health first** when it is not selected — from Manage 9.1 every server has Health (the
-   template's `includehealth` logic; 9.0 layers Health only when selected); a selected Health is layered
-   with the selected add-ons in step 3 instead, together with its `package.zip`;
-2. layers the add-ons a selected one **depends on**, read from the release's dependency matrix
-   (`addonverdependency.yaml`; e.g. `aviation` → `acm`, `serviceprovider`, `hse`, `transportation`;
-   `civil` → `hse`, `spatial`; `icd` → `serviceprovider`), always in the builds the release pins;
-3. layers the **selected** add-ons in the operator's order — the key order of `targetComponents` in its
-   `roles/workspace/vars/target-components-manage.yml` (health, acm, hse, oilandgas, aviation, ...), not
-   the order of your list:
-   `unzip -o extension.zip` into `SMP/maximo`, then `unzip -o tools/maximo/en/<dir>/package.zip` into
-   `SMP/maximo/tools/maximo`.
-
-A later layer overwrites a file of an earlier one, so the order matters for the few files several
-add-ons ship. Step 2 records the result per Manage version in `MANAGE/status.yaml` (`addonPlan`, and per
-add-on its role, build, image and product); step 3 lists every add-on with its image **digest** in
-`MANAGE/<tag>/manage-<version>/images.yaml`. The dependency rules, that order and the build template are
-read once per Manage release from its `ibm-mas-manage-ws` operator image (copied out, never run; the image
-is removed again, so this needs the `cp.icr.io` login) and cached in `tmp/image-trace/ws-<digest>/`; the
-default `[health]` alone skips this when the bundle lists Health's image with its tag. If step 2 fails to
-resolve the add-ons of a version, step 3 refuses to extract it rather than produce an SMP without them.
-Older bundles that do not list the add-on images get them from the same operator files
-(`source: operator`); bundles that list them by digest only (e.g. 9.1.3, 9.1.4) get their builds there. `--list-versions` shows the add-on builds of each Manage channel:
+Step 2 records every add-on in `MANAGE/status.yaml` (`status.operators.<tag>.addons.<key>.<version>`: build,
+image, product, `dependsOn`, ...). Older bundles that do not list the add-on images get them from the
+release's `ibm-mas-manage-ws` operator image (`source: operator`), and bundles that list them by digest
+only (e.g. 9.1.3, 9.1.4) get their builds there; that image is read once per Manage release (copied out,
+never run; the image is removed again, so this needs the `cp.icr.io` login) and cached in
+`tmp/image-trace/ws-<digest>/`. The default — Health alone — skips this when the bundle lists Health's
+image with its tag. `--list-versions` shows the add-on builds of each Manage channel:
 
 ```bash
 bash scripts/mas-manage-resolve-image.sh --list-versions --tag v9-261105-amd64
@@ -278,9 +290,10 @@ bash scripts/mas-manage-resolve-image.sh --list-versions --tag v9-261105-amd64
 ```
 
 Steps 2–4 loop over every tag and version. To process a subset, pass `--tag <tag>` and/or (steps 3–4)
-`--version <version>` — both repeatable, e.g.
+`--version <version>` (a Manage version also selects the add-ons resolved for it) — both repeatable, e.g.
 `bash scripts/mas-manage-SMP-extract.sh --tag v9-261105-amd64 --version 9.1.27`. A failing tag or
-version is reported and the rest still run; the script exits non-zero at the end if anything failed.
+version is reported and the rest still run; the script exits non-zero at the end if anything failed
+(and with code 2 when no `--version` matches anything).
 
 ### 3. `masManage` — database export (input)
 
@@ -402,16 +415,6 @@ status:
           channel: 9.2.x
           bundle: ibm-mas-manage.v9.2.6
           manageadmin: cp.icr.io/cp/manage/manageadmin:9.2.265-amd64@sha256:...
-          addonsRequested: health
-          addons:
-            health:
-              role: selected          # selected | always | dependency (or a combination)
-              build: 9.2.34
-              image: cp.icr.io/cp/manage/extension-health:9.2.34-amd64@sha256:...
-              source: catalog
-              product: IBM Maximo Health
-              packageDir: assethealth
-          addonPlan: extension:health package:health   # the layers step 3 applies, in order
         9.1.27:
           ...
       core:
@@ -420,6 +423,20 @@ status:
           channel: 9.2.x
           bundle: ibm-mas.v9.2.10
           graphite: cp.icr.io/cp/mas/graphite-configuration:2.5.55-amd64@sha256:...
+      addons:
+        health:
+          9.2.6:                      # the Manage version that pins this build
+            requested: latest
+            channel: 9.2.x
+            bundle: ibm-mas-manage.v9.2.6
+            build: 9.2.34
+            image: cp.icr.io/cp/manage/extension-health:9.2.34-amd64@sha256:...
+            source: catalog
+            product: IBM Maximo Health
+            packageDir: assethealth   # tools/maximo/en/<packageDir>/package.zip
+            dependsOn: none           # the add-ons it needs (for information)
+      skipped:
+        addons: vegm 9.2.6            # add-ons a Manage version does not ship
 ```
 
 Written by **step 2** to `MANAGE/status.yaml` (gitignored, next to the output it describes) and read by
@@ -438,8 +455,8 @@ Run the five steps **in order** from the repo root — each depends on the previ
 ```bash
 bash scripts/prerequisites.sh                 # 1. Check the container engine + yq/python3 + unzip
 bash scripts/mas-manage-resolve-image.sh      # 2. Resolve versions + add-ons per tag -> MANAGE/status.yaml
-bash scripts/mas-manage-SMP-extract.sh        # 3. Copy /opt/IBM/SMP + add-ons -> MANAGE/<tag>/manage-<ver>/SMP/
-bash scripts/mas-manage-graphite-extract.sh   # 4. @maximo -> core-<ver>/GRAPHITE/, apps -> manage-<ver>/GRAPHITE/apps/
+bash scripts/mas-manage-SMP-extract.sh        # 3. /opt/IBM/SMP -> manage-<ver>/SMP/, each add-on -> addon-<key>-<ver>/SMP/
+bash scripts/mas-manage-graphite-extract.sh   # 4. @maximo -> core-<ver>/GRAPHITE/, apps -> manage-<ver>/ and addon-*/GRAPHITE/apps/
 bash scripts/mas-manage-db-schema-export.sh   # 5. Export DB schema -> MANAGE/DBSCHEMA/ (only if masManage.export: true)
 ```
 
@@ -447,7 +464,7 @@ With an AI agent, invoke the skill instead: **`/mas-workflow`**. IBM Bob discove
 automatically; other agents can read `.bob/skills/mas-workflow/SKILL.md` directly.
 
 Each script prints a small markdown summary table when it finishes — step 2 prints one column per
-operator tag, steps 3–4 one column per tag / version. **Re-running is safe** — steps 3 and 4 clear and
+operator tag, steps 3–4 one column per tag / version (and per add-on). **Re-running is safe** — steps 3 and 4 clear and
 re-mirror the `SMP` and `GRAPHITE` folders they write, and step 5 clears and rewrites the `.sql` (and, when `dataTables` is set, the
 `.csv` data) files each run.
 
@@ -456,9 +473,9 @@ re-mirror the `SMP` and `GRAPHITE` folders they write, and step 5 clears and rew
 | # | Script | Action |
 |---|--------|--------|
 | 1 | `prerequisites.sh` | Verifies the configured container engine (`docker` or `podman`) is on `PATH`, that `yq` or `python3` and `unzip` are available, and that the config files are in place (hints at `cp config.local.example.yaml config.local.yaml` when there is no local file). |
-| 2 | `mas-manage-resolve-image.sh` | For each operator tag: pulls the operator catalog and resolves the `manage` / `core` version lists to `manageadmin` / `graphite-configuration` images, and the `addons` list to the add-on images and layer order of each Manage version, written to `status.operators.<tag>` in `MANAGE/status.yaml`. `--list-versions` shows what a catalog offers. |
-| 3 | `mas-manage-SMP-extract.sh` | For each tag and Manage version: copies `/opt/IBM/SMP/` from the `manageadmin` image verbatim (compiled `.class` files kept as-is) to `MANAGE/<tag>/manage-<version>/SMP/`, then layers the add-ons over it like the Manage operator's admin build. If the identical image and add-on layers (same digests) were already extracted elsewhere, it copies locally instead. When the add-ons change, the unit's old `GRAPHITE/apps` is removed — rerun step 4. |
-| 4 | `mas-manage-graphite-extract.sh` | Part A, for each tag and core version: copies `/graphite/node_modules/@maximo` from the graphite image to `MANAGE/<tag>/core-<version>/`. Part B, for each Manage version: unzips the Graphite app ZIPs from its SMP tree. |
+| 2 | `mas-manage-resolve-image.sh` | For each operator tag: pulls the operator catalog and resolves the `manage` / `core` version lists to `manageadmin` / `graphite-configuration` images, and each add-on's Manage versions to the add-on images they pin, written to `status.operators.<tag>` in `MANAGE/status.yaml`. `--list-versions` shows what a catalog offers. |
+| 3 | `mas-manage-SMP-extract.sh` | Part A, for each tag and Manage version: copies `/opt/IBM/SMP/` from the `manageadmin` image verbatim (compiled `.class` files kept as-is) to `MANAGE/<tag>/manage-<version>/SMP/`. Part B, for each add-on and Manage version: unzips the add-on's `extension.zip` and then its `package.zip` into `MANAGE/<tag>/addon-<key>-<version>/SMP/maximo`. An identical image reference already extracted elsewhere is copied locally instead. The pulled images are kept for later runs (remove them with `docker rmi` when no longer needed). When a folder's image changes, its old `GRAPHITE/apps` is removed — rerun step 4. |
+| 4 | `mas-manage-graphite-extract.sh` | Part A, for each tag and core version: copies `/graphite/node_modules/@maximo` from the graphite image to `MANAGE/<tag>/core-<version>/`. Part B, for each Manage version: unzips the Graphite app ZIPs from its SMP tree. Part C: the same for the apps each add-on ships. |
 | 5 | `mas-manage-db-schema-export.sh` | **Only when `masManage.export: true`** (otherwise skipped). Reflects the database schema with SQLAlchemy inside a throwaway `python:3.12-slim-bookworm` container and writes one `.sql` file per table and view (limited to `masManage.schemaTables`). Also exports full row data (CSV) for any tables listed in `masManage.dataTables`. |
 
 ---
@@ -468,10 +485,12 @@ re-mirror the `SMP` and `GRAPHITE` folders they write, and step 5 clears and rew
 | Path | Produced by | Contents |
 |------|-------------|----------|
 | `MANAGE/status.yaml` | Step 2 | Resolved catalog / bundle / image per tag and version (read by steps 3–4). |
-| `MANAGE/<tag>/manage-<version>/SMP/` | Step 3 | Full SMP tree of that Manage version with its add-ons layered in, including `.class` files. |
+| `MANAGE/<tag>/manage-<version>/SMP/` | Step 3 | Full SMP tree of that Manage version (the `manageadmin` image only), including `.class` files. |
 | `MANAGE/<tag>/manage-<version>/GRAPHITE/apps/<app>/` | Step 4 | One folder per unzipped Graphite app definition of that Manage version. |
 | `MANAGE/<tag>/core-<version>/GRAPHITE/node_modules/@maximo/` | Step 4 | Graphite `@maximo` framework of that MAS core version. |
-| `MANAGE/<tag>/<kind>-<version>/images.yaml` | Steps 3–4 | Manifest: catalog, package, version, channel, bundle and image the folder was built from; for Manage also every add-on with its role, build, image and digest, and what was unzipped from it. |
+| `MANAGE/<tag>/addon-<key>-<version>/SMP/maximo/` | Step 3 | The files of one add-on in the build Manage `<version>` pins, at their SMP paths (`extension.zip`, then its `package.zip`). |
+| `MANAGE/<tag>/addon-<key>-<version>/GRAPHITE/apps/<app>/` | Step 4 | The Graphite apps that add-on ships (none for some add-ons). |
+| `MANAGE/<tag>/<kind>-<version>/images.yaml` | Steps 3–4 | Manifest: catalog, package, version, channel, bundle and image the folder was built from; for an add-on also its build, digest, `dependsOn` and what was unzipped. |
 | `MANAGE/DBSCHEMA/tables/<TABLE>.sql` | Step 5 | `CREATE TABLE` + `CREATE INDEX` per table selected by `masManage.schemaTables`. |
 | `MANAGE/DBSCHEMA/views/<VIEW>.sql` | Step 5 | `CREATE VIEW` per view (all views when `schemaTables` is `*`). |
 | `MANAGE/DBSCHEMA/data/<TABLE>.csv` | Step 5 | Full row data (CSV) for each table listed in `masManage.dataTables`. |
@@ -503,9 +522,10 @@ bash scripts/mas-manage-baseline.sh compare src/app.xml --app MANAGEINSPFORM \
   versions are reported separately and never paired by their numbers. Older layouts are listed too:
   `MANAGE/<tag>/` with the image builds of its source markers, and `MANAGE/SMP` + `MANAGE/GRAPHITE`
   as `legacy` with unknown provenance.
-- **Add-ons:** a Manage unit contains the add-ons its `images.yaml` lists (column `ADD-ONS`;
-  `--details` and `--json` give build, role and digest). Two units of one Manage version are the same
-  baseline only when their add-on digests match too.
+- **Add-ons:** each `addon-<key>-<version>` folder is a unit of kind `addon` (select it with
+  `addon-health@9.2.6`, or by image build with `extension-health@9.2.34`); its files are searched and
+  compared like a Manage unit's (`--area smp`, `--app`). A Manage SMP that an older version of the
+  scripts layered add-ons into is reported incomplete — rerun step 3.
 - **Selectors:** a unit id (`v9-261105-amd64/manage-9.2.6`), `manage@<version>`, `core@<version>`,
   `manageadmin@<build>`, `graphite@<build>`, or an app version such as `MANAGEINSPFORM@9.2.72.0`.
   A version that is not extracted is an error; another version is never substituted.

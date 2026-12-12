@@ -4,7 +4,7 @@
 Used by scripts/config-lib.sh when the mikefarah `yq` binary is not available.
 Only the YAML subset that config.defaults.yaml / config.local.yaml and
 MANAGE/status.yaml use is supported: nested block maps, block lists, flow lists
-([A, B]), quoted/unquoted scalars and # comments. A CONFIG ending in .json is
+([A, B]) and flow maps ({a: [B], c: D}), quoted/unquoted scalars and # comments. A CONFIG ending in .json is
 read as JSON (the merged, effective config written by `merge`). A missing CONFIG
 reads as empty.
 
@@ -56,12 +56,43 @@ def unquote(s):
     return s
 
 
+def split_flow(text):
+    """Split the inside of a flow collection at its top-level commas."""
+    parts, depth, quote, cur = [], 0, None, ""
+    for ch in text:
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    parts.append(cur)
+    return [p.strip() for p in parts if p.strip()]
+
+
 def parse_scalar(raw):
     raw = raw.strip()
     if raw == "" or raw in ("~", "null"):
         return None
     if raw.startswith("[") and raw.endswith("]"):
-        return [unquote(p) for p in raw[1:-1].split(",") if p.strip()]
+        return [parse_scalar(p) for p in split_flow(raw[1:-1])]
+    if raw.startswith("{") and raw.endswith("}"):
+        # Flow map: {health: [latest, 9.2.6], hse: [latest]}
+        result = {}
+        for part in split_flow(raw[1:-1]):
+            m = KEY_RE.match(part)
+            if m:
+                result[unquote(m.group(1))] = parse_scalar(m.group(2) or "")
+            else:
+                result[unquote(part)] = None
+        return result
     return unquote(raw)
 
 

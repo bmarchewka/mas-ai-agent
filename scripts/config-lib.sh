@@ -12,7 +12,7 @@
 #   cfg_bool  CONFIG DEFAULT KEY...  "true" | "false" (errors on other values)
 #   operator_tags  CONFIG            configured operator catalog tags
 #   operator_specs CONFIG TAG KIND   version specs for KIND (manage | core) of TAG
-#   operator_addons CONFIG TAG       Manage add-on keys of TAG (default: health)
+#   operator_addons CONFIG TAG       Manage add-ons of TAG: key<TAB>version spec lines
 #   status_get      KEY...           scalar below status.operators in STATUS_FILE
 #   status_versions TAG KIND         resolved versions in status.operators.<TAG>.<KIND>
 #   status_field    TAG KIND VERSION FIELD
@@ -49,7 +49,8 @@
 #       v9-261105-amd64:
 #         manage: [9.2.x, 9.1.x]
 #         core:   [9.2.x, 9.1.x]
-#         addons: [health, hse]        #   Manage add-ons (default: [health])
+#         addons:                      #   Manage add-ons (default: health with the
+#           health: [latest, 9.2.6]    #   manage specs); per key its own version list
 #     operatorTag: [v9-260827-amd64]   # legacy: each tag -> manage/core: [latest]
 #
 # Parsing uses the mikefarah `yq` binary when present, else python3 with the
@@ -204,13 +205,57 @@ operator_specs() {
   printf '%s\n' "${specs}" | _validate_items "catalog.operators.${tag}.${kind} entry"
 }
 
-# Manage add-on keys of TAG (catalog.operators.<tag>.addons, lower case);
-# "health" when none are set. `all` and `none` are passed on as they are.
+# Manage add-ons of TAG: one "key<TAB>spec" line per add-on and Manage version
+# spec, from catalog.operators.<tag>.addons:
+#   map    health: [latest, 9.2.6]   each key with its own version specs (a key
+#                                    without specs takes the tag's manage specs)
+#   list   [health, hse]             each key with the tag's manage specs
+#   none   no add-on                 (prints nothing)
+# Absent or empty means health with the tag's manage specs. Keys are lower case;
+# `all` (every add-on a version ships) is passed on as a key.
 operator_addons() {
-  local config="$1" tag="$2" specs
-  specs="$(cfg_list "${config}" catalog operators "${tag}" addons)" || return 1
-  [[ -z "${specs}" ]] && specs="health"
-  printf '%s\n' "${specs}" | tr '[:upper:]' '[:lower:]' | _validate_items "catalog.operators.${tag}.addons entry"
+  local config="$1" tag="$2" manage keys key specs spec items item
+  local where="catalog.operators.${tag}.addons"
+  manage="$(operator_specs "${config}" "${tag}" manage)" || return 1
+  keys="$(cfg_keys "${config}" catalog operators "${tag}" addons)" || return 1
+  if [[ -n "${keys}" ]]; then
+    while IFS= read -r key; do
+      [[ -z "${key}" ]] && continue
+      item="$(printf '%s' "${key}" | tr '[:upper:]' '[:lower:]')"
+      if [[ ! "${item}" =~ ^[a-z0-9]+$ ]]; then
+        echo "ERROR: invalid add-on key '${key}' in ${where} of ${CONFIG_LABEL:-the config}" >&2
+        return 1
+      fi
+      if [[ "${item}" == "none" ]]; then
+        echo "ERROR: ${where}: write \`addons: none\` to select no add-on, not a none key." >&2
+        return 1
+      fi
+      specs="$(cfg_list "${config}" catalog operators "${tag}" addons "${key}")" || return 1
+      [[ -z "${specs}" ]] && specs="${manage}"
+      specs="$(printf '%s\n' "${specs}" | _validate_items "${where}.${key} entry")" || return 1
+      while IFS= read -r spec; do
+        [[ -n "${spec}" ]] && printf '%s\t%s\n' "${item}" "${spec}"
+      done <<< "${specs}"
+    done <<< "${keys}"
+    return 0
+  fi
+  items="$(cfg_list "${config}" catalog operators "${tag}" addons)" || return 1
+  # An empty map (addons: {}) is empty too.
+  [[ -z "${items}" || "${items}" == "{}" ]] && items="health"
+  items="$(printf '%s\n' "${items}" | tr '[:upper:]' '[:lower:]' | _validate_items "${where} entry")" || return 1
+  if printf '%s\n' "${items}" | grep -qx none; then
+    if [[ "$(printf '%s\n' "${items}" | grep -c .)" -gt 1 ]]; then
+      echo "ERROR: ${where}: \`none\` cannot be combined with other add-ons." >&2
+      return 1
+    fi
+    return 0
+  fi
+  while IFS= read -r item; do
+    [[ -z "${item}" ]] && continue
+    while IFS= read -r spec; do
+      [[ -n "${spec}" ]] && printf '%s\t%s\n' "${item}" "${spec}"
+    done <<< "${manage}"
+  done <<< "${items}"
 }
 
 # ---------------------------------------------------------------------------
@@ -359,13 +404,18 @@ run_python() {
 #   tag     -> one unit per configured operator tag            (step 2)
 #   manage  -> one unit per resolved Manage version of each tag (steps 3-4)
 #   core    -> one unit per resolved MAS core version of each tag (step 4)
+#   addons  -> one unit per resolved add-on and Manage version of each tag
+#              (steps 3-4; unit tag@addon-<key>@<version>, no warning when none)
+# RUN_HEADING, when set, is printed once the arguments are parsed.
 # In the parent invocation it parses `--tag <tag>` and `--version <version>`
 # (both repeatable; default: everything), re-executes the script once per unit
 # with MAS_CHILD_TAG / MAS_CHILD_KIND / MAS_CHILD_VERSION set, and collects the
 # rows each child records with `result KEY VALUE`. Each child runs under its own
 # `set -e`, so one failing unit does not stop the others. Afterwards call
 # print_run_summary (one column per unit) and finally `exit "${RUN_RC}"`.
-# run_units may be called more than once (step 4 runs core, then manage).
+# run_units may be called more than once (step 3 runs manage, then addons;
+# step 4 core, manage, then addons). A --version that matches nothing in any of
+# them is reported once, on the first call.
 #
 # In a child invocation run_units returns immediately.
 #
@@ -449,13 +499,23 @@ run_units() {
       --version=*)
         req_versions="${req_versions}${1#--version=} "; shift ;;
       --list-versions)
-        # Handled by the calling script before run_units; ignore here.
+        # Handled by step 2 before run_units; no other step lists anything.
+        if [[ "${mode}" != "tag" ]]; then
+          echo "ERROR: --list-versions belongs to step 2 (scripts/mas-manage-resolve-image.sh --list-versions)." >&2
+          exit 2
+        fi
         shift ;;
       -h | --help)
-        echo "Usage: $(basename "${script}") [--tag <operatorTag>]... [--version <version>]..."
-        echo "  Runs for every configured operator tag (catalog.operators in config.local.yaml / config.defaults.yaml)"
-        [[ "${mode}" != "tag" ]] && echo "  and every resolved ${mode} version in status.operators.<tag>.${mode} (MANAGE/status.yaml)"
-        echo "  — or only for the given tag(s) / version(s)."
+        if [[ "${mode}" == "tag" ]]; then
+          echo "Usage: $(basename "${script}") [--tag <operatorTag>]... [--list-versions]"
+          echo "  Runs for every configured operator tag (catalog.operators in config.local.yaml / config.defaults.yaml)"
+          echo "  — or only for the given tag(s). --list-versions only prints what each catalog offers."
+        else
+          echo "Usage: $(basename "${script}") [--tag <operatorTag>]... [--version <version>]..."
+          echo "  Runs for every configured operator tag (catalog.operators in config.local.yaml / config.defaults.yaml)"
+          echo "  and every version resolved in MANAGE/status.yaml — or only for the given tag(s) / version(s)."
+          echo "  A Manage version also selects the add-ons resolved for it (status.operators.<tag>.addons)."
+        fi
         exit 0 ;;
       *)
         echo "ERROR: unknown argument '$1' (try --help)" >&2; exit 2 ;;
@@ -465,6 +525,8 @@ run_units() {
     echo "ERROR: --version does not apply to this step." >&2
     exit 2
   fi
+  # The part's heading (RUN_HEADING), once the arguments are known to be valid.
+  [[ -n "${RUN_HEADING:-}" ]] && echo "${RUN_HEADING}"
 
   all_tags="$(operator_tags "${CONFIG}")" || exit 1
   if [[ -z "${all_tags}" ]]; then
@@ -489,10 +551,24 @@ run_units() {
   # Build the unit list.
   RUN_UNITS=""
   RUN_SKIPPED=""
-  local version versions matched=" "
+  local version versions
   for tag in ${tags}; do
     if [[ "${mode}" == "tag" ]]; then
       RUN_UNITS="${RUN_UNITS}${tag} "
+      continue
+    fi
+    if [[ "${mode}" == "addons" ]]; then
+      # One unit per add-on and Manage version: tag@addon-<key>@<version>, so
+      # unit_dir gives MANAGE/<tag>/addon-<key>-<version>. None is not an error.
+      local key
+      for key in $(status_versions "${tag}" addons); do
+        for version in $(cfg_keys "${STATUS_FILE}" status operators "${tag}" addons "${key}"); do
+          if [[ "${req_versions}" != " " && "${req_versions}" != *" ${version} "* ]]; then
+            continue
+          fi
+          RUN_UNITS="${RUN_UNITS}${tag}@addon-${key}@${version} "
+        done
+      done
       continue
     fi
     versions="$(status_versions "${tag}" "${mode}")"
@@ -515,15 +591,35 @@ run_units() {
       if [[ "${req_versions}" != " " && "${req_versions}" != *" ${version} "* ]]; then
         continue
       fi
-      matched="${matched}${version} "
       RUN_UNITS="${RUN_UNITS}${tag}@${mode}@${version} "
     done
   done
-  for version in ${req_versions}; do
-    if [[ "${matched}" != *" ${version} "* ]]; then
-      echo "WARNING: --version ${version} matches no resolved ${mode} version of the selected tag(s)." >&2
+  # A version may belong to another part of the step (a core, Manage or add-on
+  # version): warn only when no resolved version of the selected tags has it.
+  if [[ -z "${RUN_VERSIONS_CHECKED:-}" && "${req_versions}" != " " ]]; then
+    RUN_VERSIONS_CHECKED=1
+    local known=" " kind key
+    for tag in ${tags}; do
+      for kind in manage core; do
+        known="${known}$(status_versions "${tag}" "${kind}" | tr '\n' ' ')"
+      done
+      for key in $(status_versions "${tag}" addons); do
+        known="${known}$(cfg_keys "${STATUS_FILE}" status operators "${tag}" addons "${key}" | tr '\n' ' ')"
+      done
+    done
+    local unmatched=0 total=0
+    for version in ${req_versions}; do
+      total=$((total + 1))
+      if [[ "${known}" != *" ${version} "* ]]; then
+        unmatched=$((unmatched + 1))
+        echo "WARNING: --version ${version} matches no resolved Manage, core or add-on version of the selected tag(s)." >&2
+      fi
+    done
+    if [[ ${unmatched} -eq ${total} ]]; then
+      echo "ERROR: no --version matches anything to run (see the versions in MANAGE/status.yaml)." >&2
+      exit 2
     fi
-  done
+  fi
 
   RUN_RESULTS_DIR="${RUN_RESULTS_DIR:-$(mktemp -d)}"
   # shellcheck disable=SC2064

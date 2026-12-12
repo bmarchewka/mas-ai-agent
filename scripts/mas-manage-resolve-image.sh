@@ -15,20 +15,24 @@ set -euo pipefail
 #       v9-261105-amd64:
 #         manage: [9.2.x, 9.1.x]      # Manage operator versions (manageadmin image)
 #         core:   [9.2.x, 9.1.x]      # MAS core versions (graphite-configuration image)
-#         addons: [health, hse]       # Manage add-ons (manage/extension-<key> images)
+#         addons:                     # Manage add-ons (manage/extension-<key> images)
+#           health: [latest, 9.2.6]   #   per key its own Manage version list
 #
 # Each manage / core item is `latest` (newest selectable version in the
 # package's defaultChannel), a channel (`9.2.x`, `9.2`, `9.3.x-feature` -> newest
 # selectable version in it) or an exact version (`9.2.4`). The legacy
 # `catalog.operatorTag: [tag, ...]` form means [latest] for both lists.
 #
-# addons lists add-on keys (default [health]), `all` or `none`. For each
-# resolved Manage version they are resolved to the add-on images that version
-# pins, plus what the Manage operator's admin build adds on its own (Health
-# always; the add-ons a selected one depends on), in the order it layers them.
-# The dependency rules come from the release's ibm-mas-manage-ws operator image
-# (roles/managebuild/vars/addonverdependency.yaml), copied out once per release
-# and cached in tmp/image-trace/ws-<digest>/. Step 3 applies the layers.
+# addons maps add-on keys (default: health), or `all`, to Manage version items
+# of the same forms: the add-on is the build that Manage version pins (e.g.
+# Manage 9.2.6 -> health 9.2.34), independent of the manage list. A key without
+# items, and the list form `addons: [health, hse]`, take the tag's manage
+# items; `addons: none` selects no add-on. The add-on images come from the
+# bundle's relatedImages, else from the release's ibm-mas-manage-ws operator
+# image (roles/managebuild/vars/images-with-digests.yml), which also names the
+# add-ons each one depends on (addonverdependency.yaml, for information);
+# both are copied out once per release and cached in
+# tmp/image-trace/ws-<digest>/. Step 3 extracts every add-on into its own folder.
 #
 # For each tag the OLM file-based catalog image (<operatorImage>:<tag>) is
 # pulled, /catalog/ibm-mas-manage/ and /catalog/ibm-mas/ are copied out and the
@@ -40,17 +44,16 @@ set -euo pipefail
 #       <tag>:
 #         catalogImage: <operatorImage>:<tag>
 #         manage:
-#           "<version>":
-#             requested, channel, bundle, source, manageadmin
-#             addonsRequested: <the addons entries>
-#             addonPlan: "extension:<key> package:<key> ..."   # layers, in order
-#             addons:
-#               <key>: {role, build, image, source, product, packageDir}
-#             addonsSkipped: <add-ons this version does not ship>
+#           "<version>": {requested, channel, bundle, source, manageadmin}
 #         core:
 #           "<version>": {requested, channel, bundle, source, graphite}
+#         addons:
+#           <key>:
+#             "<Manage version>": {requested, channel, bundle, build, image,
+#                                  source, product, packageDir, dependsOn}
 #         skipped:
 #           core: <specs>      # core items <= 9.0, which ship no Graphite
+#           addons: <key version, ...>   # add-ons a Manage version does not ship
 #
 # Image sources (`source`):
 #   catalog   the bundle's relatedImages list the image (current catalogs)
@@ -80,9 +83,9 @@ set -euo pipefail
 #     MANAGE/status.yaml
 #   - python3 for catalog resolution (falls back to a python container)
 #   - an IBM entitlement login (`<engine> login cp.icr.io`) for tracing images
-#     of older catalogs and for reading the add-on build rules of a Manage
-#     release (ibm-mas-manage-ws) — not needed for the default `[health]` when
-#     the bundle lists the add-on images
+#     of older catalogs and for reading the add-on images of a Manage release
+#     (ibm-mas-manage-ws) — not needed for the default (Health alone) when the
+#     bundle lists the add-on images
 # ---------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -132,7 +135,10 @@ if [[ -z "${MAS_CHILD_TAG:-}" ]]; then
       # entry when it is in the current (manage/core) format.
       prev="$(cfg_rows "${STATUS_FILE}" status operators "${tag}" | sed 's/^status\t//')"
       if printf '%s\n' "${prev}" | grep -qE $'^operators\t[^\t]+\t(manage|core)\t'; then
-        printf '%s\n' "${prev}" >> "${STATUS_ROWS}"
+        # Without the add-on fields of the older layout (manage.<version>.addons, addonPlan, ...).
+        printf '%s\n' "${prev}" \
+          | grep -vE $'^operators\t[^\t]+\tmanage\t[^\t]+\t(addons|addonPlan|addonsRequested|addonsSkipped)\t' \
+          >> "${STATUS_ROWS}" || true
         KEPT="${KEPT}${tag} "
       fi
     fi
@@ -286,15 +292,11 @@ trace_manage_ws() {
 }
 
 # addon_ws_files WS_IMAGE — sets ADDON_WS_DIR to a cached copy of the add-on
-# build rules of that Manage release, read from its ibm-mas-manage-ws image:
-# roles/managebuild/vars/images-with-digests.yml (the add-on images it pins),
-# roles/managebuild/vars/addonverdependency.yaml (which add-ons another one
-# needs; absent in some releases, which then layer no dependencies) and
-# roles/workspace/vars/target-components-manage.yml (the order the operator
-# hands the add-ons to its build in; when absent the resolver's built-in order
-# is used) and roles/managebuild/templates/manage-admin-dockerfile.j2 (the
-# admin build: whether it layers Health unselected). The marker names the
-# cache layout, so caches of an older layout are read again.
+# files of that Manage release, read from its ibm-mas-manage-ws image:
+# roles/managebuild/vars/images-with-digests.yml (the add-on images it pins)
+# and roles/managebuild/vars/addonverdependency.yaml (which add-ons another one
+# needs; absent in some releases). The marker names the cache layout, so caches
+# of an older layout are read again (a newer one may hold more files).
 ADDON_WS_MARKER=.complete-v3
 addon_ws_files() {
   local ws="$1"
@@ -303,148 +305,180 @@ addon_ws_files() {
   ADDON_WS_DIR=""
   TRACE_ERROR=""
   if [[ ! -f "${dir}/${ADDON_WS_MARKER}" ]]; then
-    echo "  Reading the add-on build rules from ${ws%%@*} (once per release, cached in ${dir#"${REPO_ROOT}/"}) ..."
+    echo "  Reading the add-on images from ${ws%%@*} (once per release, cached in ${dir#"${REPO_ROOT}/"}) ..."
     rm -rf "${dir}"
     mkdir -p "${dir}"
     if ! trace_file "${ws}" "${roles}/managebuild/vars/images-with-digests.yml" "${dir}/images-with-digests.yml"; then
       rm -rf "${dir}"
       return 1
     fi
-    # Optional files: only "the image has no such file" is cached as absent.
-    for f in managebuild/vars/addonverdependency.yaml workspace/vars/target-components-manage.yml \
-             managebuild/templates/manage-admin-dockerfile.j2; do
-      if ! trace_file "${ws}" "${roles}/${f}" "${dir}/${f##*/}"; then
-        if [[ "${TRACE_ERROR}" != *" has no "* ]]; then
-          rm -rf "${dir}"
-          return 1
-        fi
-        TRACE_ERROR=""
+    # Optional file: only "the image has no such file" is cached as absent.
+    if ! trace_file "${ws}" "${roles}/managebuild/vars/addonverdependency.yaml" "${dir}/addonverdependency.yaml"; then
+      if [[ "${TRACE_ERROR}" != *" has no "* ]]; then
+        rm -rf "${dir}"
+        return 1
       fi
-    done
+      TRACE_ERROR=""
+    fi
     : > "${dir}/${ADDON_WS_MARKER}"
   fi
   ADDON_WS_DIR="${dir}"
 }
 
-# resolve_addons RESOLVED_ROWS — the add-ons of every resolved Manage version
-# (OK rows of the manage specs): status rows, NOTE / ERROR messages, the
-# "Add-ons" summary row. Sets FAILED=1 on errors.
-resolve_addons() {
-  local rows="$1" specs specs_list seen=" " summary=""
-  local state version bundle ws op raw rc kind key role build image src pkgdir product message
-  local p plan skipped line
-  specs="$(operator_addons "${CONFIG}" "${CATALOG_TAG}")" || { FAILED=1; return; }
-  specs_list="$(printf '%s\n' "${specs}" | paste -sd, - | sed 's/,/, /g')"
-  while IFS=$'\t' read -r state _ _ version _ bundle _ _; do
-    [[ "${state}" == "OK" ]] || continue
-    [[ "${seen}" == *" ${version} "* ]] && continue
-    seen="${seen}${version} "
-    p="operators"$'\t'"${CATALOG_TAG}"$'\t'"manage"$'\t'"${version}"
-    printf '%s\taddonsRequested\t%s\n' "${p}" "${specs_list}" >> "${ROWS_FILE}"
-    if [[ "${specs}" == "none" ]]; then
-      printf '%s\taddonPlan\tnone\n' "${p}" >> "${ROWS_FILE}"
-      summary="${summary:+${summary}; }${version}: none"
-      continue
-    fi
-
-    # Health alone, with its image listed in the bundle, needs none of the
-    # operator's files (no dependencies, no order); the resolver exits 3 otherwise.
-    raw=""
-    rc=3
-    if [[ "${specs}" == "health" ]]; then
-      rc=0
-      raw="$(run_python "${RESOLVER}" addons "${CATALOG_DIR}" "${bundle}" - \
-        --registry "${ENTITLED_REGISTRY}" health)" || rc=$?
-    fi
-    if [[ ${rc} -eq 3 ]]; then
-      # The release's add-on build rules (ibm-mas-manage-ws), traced when the bundle does not list it.
-      rc=0
-      ws=""
-      op=""
-      TRACE_ERROR=""
-      ws="$(run_python "${RESOLVER}" bundle-image "${CATALOG_DIR}" "${bundle}" ws)" || rc=$?
-      if [[ ${rc} -eq 0 && -z "${ws}" ]]; then
-        op="$(run_python "${RESOLVER}" bundle-image "${CATALOG_DIR}" "${bundle}" operator)" || rc=$?
-        if [[ ${rc} -eq 0 ]]; then
-          if [[ -z "${op}" ]]; then
-            TRACE_ERROR="no Manage operator image in ${bundle}"
-            rc=1
-          elif trace_manage_ws "${version}" "${op}" < /dev/null; then
-            ws="${TRACE_WS}"
-          else
-            rc=1
-          fi
-        fi
-        [[ ${rc} -eq 0 ]] || TRACE_ERROR="cannot trace its ibm-mas-manage-ws image: ${TRACE_ERROR:-resolver failed}"
-      fi
-      if [[ ${rc} -eq 0 ]] && ! addon_ws_files "${ws}" < /dev/null; then
-        TRACE_ERROR="cannot read the add-on build rules: ${TRACE_ERROR:-unknown error}"
+# addon_images VERSION BUNDLE KEY... — sets ADDON_RAW to the resolver's rows for
+# the add-on KEYs of one Manage version, ADDON_RC to its exit code. Health alone,
+# with its image listed in the bundle, needs nothing from the operator images;
+# otherwise the release's ibm-mas-manage-ws image is read (traced when the bundle
+# does not list it).
+addon_images() {
+  local version="$1" bundle="$2" ws op rc
+  shift 2
+  ADDON_RAW=""
+  ADDON_RC=3
+  if [[ "$*" == "health" ]]; then
+    ADDON_RC=0
+    ADDON_RAW="$(run_python "${RESOLVER}" addons "${CATALOG_DIR}" "${bundle}" - \
+      --registry "${ENTITLED_REGISTRY}" health)" || ADDON_RC=$?
+  fi
+  [[ ${ADDON_RC} -eq 3 ]] || return 0
+  rc=0
+  ws=""
+  op=""
+  TRACE_ERROR=""
+  ws="$(run_python "${RESOLVER}" bundle-image "${CATALOG_DIR}" "${bundle}" ws)" || rc=$?
+  if [[ ${rc} -eq 0 && -z "${ws}" ]]; then
+    op="$(run_python "${RESOLVER}" bundle-image "${CATALOG_DIR}" "${bundle}" operator)" || rc=$?
+    if [[ ${rc} -eq 0 ]]; then
+      if [[ -z "${op}" ]]; then
+        TRACE_ERROR="no Manage operator image in ${bundle}"
+        rc=1
+      elif trace_manage_ws "${version}" "${op}" < /dev/null; then
+        ws="${TRACE_WS}"
+      else
         rc=1
       fi
-      trace_cleanup
-      if [[ ${rc} -ne 0 ]]; then
-        echo "ERROR: add-ons of Manage ${version}: ${TRACE_ERROR:-resolver failed}" >&2
-        summary="${summary:+${summary}; }${version}: ERROR"
-        FAILED=1
-        continue
-      fi
-      # shellcheck disable=SC2086
-      raw="$(run_python "${RESOLVER}" addons "${CATALOG_DIR}" "${bundle}" "${ADDON_WS_DIR}" \
-        --registry "${ENTITLED_REGISTRY}" ${specs})" || rc=$?
     fi
-    [[ ${rc} -eq 0 ]] || FAILED=1
-    plan=""
-    skipped=""
-    line=""
-    while IFS=$'\t' read -r kind key role build image src pkgdir product; do
+    [[ ${rc} -eq 0 ]] || TRACE_ERROR="cannot trace its ibm-mas-manage-ws image: ${TRACE_ERROR:-resolver failed}"
+  fi
+  if [[ ${rc} -eq 0 ]] && ! addon_ws_files "${ws}" < /dev/null; then
+    TRACE_ERROR="cannot read the add-on images: ${TRACE_ERROR:-unknown error}"
+    rc=1
+  fi
+  trace_cleanup
+  if [[ ${rc} -ne 0 ]]; then
+    ADDON_RC=1
+    return 0
+  fi
+  ADDON_RC=0
+  ADDON_RAW="$(run_python "${RESOLVER}" addons "${CATALOG_DIR}" "${bundle}" "${ADDON_WS_DIR}" \
+    --registry "${ENTITLED_REGISTRY}" "$@")" || ADDON_RC=$?
+}
+
+# resolve_addons — the add-ons of catalog.operators.<tag>.addons: each key's
+# version specs are resolved like the manage specs (a Manage version), then each
+# key to the add-on image that Manage version pins. Writes the status rows
+# (operators.<tag>.addons.<key>.<version>.*, skipped.addons), NOTE / ERROR
+# messages and the "Add-ons" summary row. Sets FAILED=1 on errors.
+resolve_addons() {
+  local pairs specs raw rc work summary="" skipped=""
+  local state key spec version channel bundle keys msg
+  local kind k sp build image src pkgdir product depends p requested label
+  pairs="$(operator_addons "${CONFIG}" "${CATALOG_TAG}")" || { FAILED=1; result "Add-ons" "ERROR"; return; }
+  if [[ -z "${pairs}" ]]; then
+    echo "  Add-ons: none"
+    result "Add-ons" "none"
+    return
+  fi
+  specs="$(printf '%s\n' "${pairs}" | cut -f2 | awk '!seen[$0]++')"
+  rc=0
+  # shellcheck disable=SC2086
+  raw="$(run_python "${RESOLVER}" resolve "${CATALOG_DIR}" manage ${specs})" || rc=$?
+  work="${CATALOG_DIR}/addons"
+  mkdir -p "${work}"
+  printf '%s\n' "${raw}" > "${work}/specs"
+  printf '%s\n' "${pairs}" > "${work}/pairs"
+  # One row per (key, spec): OK key spec version channel bundle | ERROR key spec message
+  awk -F'\t' '
+    NR == FNR {
+      if ($1 == "OK") { v[$3] = $4; c[$3] = $5; b[$3] = $6 } else if ($1 != "") e[$3] = $4
+      next
+    }
+    $1 != "" {
+      if ($2 in v) print "OK\t" $1 "\t" $2 "\t" v[$2] "\t" c[$2] "\t" b[$2]
+      else print "ERROR\t" $1 "\t" $2 "\t" (($2 in e) ? e[$2] : "not resolved")
+    }' "${work}/specs" "${work}/pairs" > "${work}/rows"
+
+  while IFS=$'\t' read -r state key spec msg; do
+    [[ "${state}" == "ERROR" ]] || continue
+    echo "ERROR: add-on '${key}' version '${spec}': ${msg}" >&2
+    summary="${summary:+${summary}, }${key} ${spec} → ERROR"
+    FAILED=1
+  done < "${work}/rows"
+
+  # Per resolved Manage version: its add-on keys, resolved to images in one call.
+  while IFS=$'\t' read -r version channel bundle; do
+    [[ -z "${version}" ]] && continue
+    keys="$(awk -F'\t' -v v="${version}" '$1 == "OK" && $4 == v && !seen[$2]++ { print $2 }' "${work}/rows")"
+    # shellcheck disable=SC2086
+    addon_images "${version}" "${bundle}" ${keys}
+    if [[ ${ADDON_RC} -ne 0 ]] && ! printf '%s\n' "${ADDON_RAW}" | grep -q '^ERROR'; then
+      echo "ERROR: add-ons of Manage ${version}: ${TRACE_ERROR:-the resolver failed (exit code ${ADDON_RC})}" >&2
+      for key in ${keys}; do summary="${summary:+${summary}, }${key} ${version} → ERROR"; done
+      FAILED=1
+      continue
+    fi
+    [[ ${ADDON_RC} -eq 0 ]] || FAILED=1
+    while IFS=$'\t' read -r kind k sp build image src pkgdir product depends; do
       case "${kind}" in
         ADDON)
-          [[ "${pkgdir}" == "-" ]] && pkgdir=""
-          printf '%s\taddons\t%s\trole\t%s\n'    "${p}" "${key}" "${role}"    >> "${ROWS_FILE}"
-          printf '%s\taddons\t%s\tbuild\t%s\n'   "${p}" "${key}" "${build}"   >> "${ROWS_FILE}"
-          printf '%s\taddons\t%s\timage\t%s\n'   "${p}" "${key}" "${image}"   >> "${ROWS_FILE}"
-          printf '%s\taddons\t%s\tsource\t%s\n'  "${p}" "${key}" "${src}"     >> "${ROWS_FILE}"
-          printf '%s\taddons\t%s\tproduct\t%s\n' "${p}" "${key}" "${product}" >> "${ROWS_FILE}"
-          if [[ -n "${pkgdir}" ]]; then
-            printf '%s\taddons\t%s\tpackageDir\t%s\n' "${p}" "${key}" "${pkgdir}" >> "${ROWS_FILE}"
+          p="operators"$'\t'"${CATALOG_TAG}"$'\t'"addons"$'\t'"${k}"$'\t'"${version}"
+          if [[ -s "${work}/written" ]] && grep -qxF "${k}@${version}" "${work}/written"; then
+            continue
           fi
-          message=""
-          [[ "${role}" != "selected" ]] && message="${role}"
-          [[ "${src}" == "operator" ]] && message="${message:+${message}, }via operator"
-          line="${line:+${line}, }${key} ${build}${message:+ (${message})}"
-          ;;
-        PLAN)
-          plan="${key}"
+          echo "${k}@${version}" >> "${work}/written"
+          # The version specs of every config key that selected it ($sp: e.g. all+health).
+          requested="$(awk -F'\t' -v keys="+${sp}+" -v v="${version}" '
+            $1 == "OK" && $4 == v && index(keys, "+" $2 "+") && !seen[$3]++ { s = s (s ? ", " : "") $3 }
+            END { print s }' "${work}/rows")"
+          [[ "${depends}" == "-" ]] && depends="none"
+          [[ "${depends}" == "?" ]] && depends="unknown"
+          {
+            printf '%s\trequested\t%s\n'  "${p}" "${requested:-${sp}}"
+            printf '%s\tchannel\t%s\n'    "${p}" "${channel}"
+            printf '%s\tbundle\t%s\n'     "${p}" "${bundle}"
+            printf '%s\tbuild\t%s\n'      "${p}" "${build}"
+            printf '%s\timage\t%s\n'      "${p}" "${image}"
+            printf '%s\tsource\t%s\n'     "${p}" "${src}"
+            printf '%s\tproduct\t%s\n'    "${p}" "${product}"
+            printf '%s\tpackageDir\t%s\n' "${p}" "${pkgdir}"
+            printf '%s\tdependsOn\t%s\n'  "${p}" "${depends}"
+          } >> "${ROWS_FILE}"
+          label="${k} ${version} (${build}"
+          [[ "${src}" == "operator" ]] && label="${label}, via operator"
+          [[ "+${sp}+" != *"+${k}+"* && "+${sp}+" != *"+all+"* ]] && label="${label}, as ${sp//+/, }"
+          summary="${summary:+${summary}, }${label})"
           ;;
         NOTE)
-          # $key = the spec, $role = the message
-          echo "  NOTE: add-on '${key}' skipped for Manage ${version}: ${role}"
-          skipped="${skipped:+${skipped}, }${key}"
+          # $k = the spec, $sp = the message
+          echo "  NOTE: add-on '${k}' skipped for Manage ${version}: ${sp}"
+          skipped="${skipped:+${skipped}, }${k} ${version}"
           ;;
         WARN)
-          echo "  WARNING: add-ons of Manage ${version}: ${role}"
+          echo "  WARNING: add-on '${k}' (Manage ${version}): ${sp}"
           ;;
         ERROR)
-          echo "ERROR: add-on '${key}' (Manage ${version}): ${role}" >&2
+          echo "ERROR: add-on '${k}' (Manage ${version}): ${sp}" >&2
+          summary="${summary:+${summary}, }${k} ${version} → ERROR"
           ;;
       esac
-    done <<< "${raw}"
-    if [[ -n "${plan}" ]]; then
-      printf '%s\taddonPlan\t%s\n' "${p}" "${plan}" >> "${ROWS_FILE}"
-    fi
-    if [[ -n "${skipped}" ]]; then
-      printf '%s\taddonsSkipped\t%s\n' "${p}" "${skipped}" >> "${ROWS_FILE}"
-    fi
-    if printf '%s\n' "${raw}" | grep -q '^ERROR'; then
-      line="ERROR"
-    elif [[ ${rc} -ne 0 ]]; then
-      echo "ERROR: add-ons of Manage ${version}: the resolver failed (exit code ${rc})" >&2
-      line="ERROR"
-    fi
-    summary="${summary:+${summary}; }${version}: ${line:-none}${skipped:+ — skipped: ${skipped}}"
-  done <<< "${rows}"
-  echo "  Add-ons: ${summary:-none}"
-  result "Add-ons" "${summary}"
+    done <<< "${ADDON_RAW}"
+  done < <(awk -F'\t' '$1 == "OK" && !seen[$4]++ { print $4 "\t" $5 "\t" $6 }' "${work}/rows")
+
+  if [[ -n "${skipped}" ]]; then
+    printf 'operators\t%s\tskipped\taddons\t%s\n' "${CATALOG_TAG}" "${skipped}" >> "${ROWS_FILE}"
+  fi
+  echo "  Add-ons: ${summary:-none}${skipped:+ — skipped: ${skipped}}"
+  result "Add-ons" "${summary:-none}${skipped:+ — skipped: ${skipped}}"
 }
 
 # trace_image KIND VERSION OPERATOR_IMAGE — sets TRACE_REF to the traced image.
@@ -587,11 +621,11 @@ for kind in manage core; do
     END { print s }')"
   echo "  ${label}: ${summary:-none requested}"
   result "${label}" "${summary}"
-
-  # 4. Add-ons of each resolved Manage version (catalog.operators.<tag>.addons)
-  if [[ "${kind}" == "manage" ]]; then
-    resolve_addons "${out}"
-  fi
 done
+
+# ---------------------------------------------------------------------------
+# 4. Add-ons (catalog.operators.<tag>.addons), each with its own versions
+# ---------------------------------------------------------------------------
+resolve_addons
 
 exit "${FAILED}"
