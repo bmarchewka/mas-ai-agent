@@ -19,6 +19,32 @@ catalog:
     v9-261105-amd64:
       manage: [9.2.x, 9.1.x]    # Manage versions -> SMP + Graphite apps
       core: [9.2.x, 9.1.x]      # MAS core versions -> Graphite @maximo framework
+      # Manage add-ons layered over the SMP of each Manage version (step 3), in
+      # the builds that Manage version ships. Uncomment the ones you need; also
+      # `all` or `none`. Details: config.defaults.yaml.
+      addons:
+        - health              # IBM Maximo Health (the default)
+        # - acm               # IBM Maximo Asset Configuration Manager
+        # - aip               # IBM Maximo Asset Investment Planning
+        # - aviation          # IBM Maximo Aviation
+        # - civil             # IBM Maximo Civil Infrastructure
+        # - collaborate       # IBM Maximo Collaborate (Manage 9.2)
+        # - envizi            # IBM Maximo Connector for Envizi Applications
+        # - hse               # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
+        # - icd               # IBM Maximo IT
+        # - nuclear           # IBM Maximo Nuclear
+        # - oilandgas         # IBM Maximo Oil and Gas
+        # - oracleadapter     # IBM Maximo Connector for Oracle Applications
+        # - sapadapter        # IBM Maximo Connector for SAP Applications
+        # - serviceprovider   # IBM Maximo Service Provider
+        # - spatial           # IBM Maximo Spatial
+        # - spatialesri       # IBM Maximo Spatial with Esri (layers the spatial image)
+        # - strategize        # IBM Maximo Reliability Strategies
+        # - transportation    # IBM Maximo Transportation
+        # - tririga           # IBM Maximo Integration for TRIRIGA
+        # - utilities         # IBM Maximo Utilities
+        # - vegm              # IBM Maximo Vegetation Management (Manage 9.1)
+        # - workday           # IBM Maximo Connector for Workday Applications
 
 masManage:
   export: false                 # true runs step 5 (DB schema / data export)

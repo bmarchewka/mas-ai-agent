@@ -27,7 +27,9 @@ its path is relative to `--app`, `--package` or `--area`, or else starts with `S
 
 1. **Pin the versions.** Run `inventory` first. Name the versions the question is about (for example
    the oldest and newest supported releases). Manage and MAS core versions are separate units: never
-   assume a core version belongs to a Manage version because the numbers match.
+   assume a core version belongs to a Manage version because the numbers match. A Manage unit's SMP
+   and apps include the add-ons in its `ADD-ONS` column (`--details` gives builds and digests): say
+   which add-ons a finding comes from, and compare versions with the same add-ons.
 2. **Report gaps, do not substitute.** If a required version is not extracted, or its unit is
    `incomplete` or of `unknown` provenance, say so and stop or ask. Never answer for a missing
    version from a neighbouring one. Extracting it is the user's decision (`/mas-workflow`): it needs

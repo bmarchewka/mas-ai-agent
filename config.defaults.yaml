@@ -40,7 +40,8 @@ container:
 # Omitting manage or core (or leaving the tag empty) means [latest].
 # MAS core 9.0 and older ships no Graphite: such core items are skipped.
 # Each version lands in MANAGE/<tag>/manage-<version>/ or MANAGE/<tag>/core-<version>/.
-# See what a catalog offers: bash scripts/mas-manage-resolve-image.sh --list-versions
+# See what a catalog offers (versions, and the add-on builds of each Manage
+# channel): bash scripts/mas-manage-resolve-image.sh --list-versions
 # Example (in config.local.yaml):
 #   catalog:
 #     operators:
@@ -51,12 +52,55 @@ container:
 #         core:   [9.2.x, 9.1.x]
 # The legacy form operatorTag: [tag, ...] still works and means [latest] for
 # both lists.
+#
+# addons: the Manage add-ons and industry solutions whose files are layered over
+# the SMP of every Manage version of the tag (step 3), the way the Manage
+# operator builds the server image. Each add-on is a manage/extension-<key>
+# image; its build is the one the Manage version pins, so the Manage version
+# decides the add-on version. Items are the keys listed below (uncomment the
+# lines you need), or:
+#   all    every add-on the Manage version ships (icd alone is a 1.4 GiB image)
+#   none   no add-on at all: the manageadmin SMP only
+# Omitting addons (or leaving it empty) means [health].
+# Like the operator, step 3 also layers:
+#   - Health, always from Manage 9.1 (listing health also applies its package,
+#     as an activated Health does)
+#   - the add-ons a selected one needs (read from the operator, e.g.
+#     aviation -> acm, hse, serviceprovider, transportation;
+#     civil -> hse, spatial; icd -> serviceprovider)
+# and applies the selected add-ons in the operator's order (health, acm, hse,
+# oilandgas, aviation, ...), not the order listed here. An add-on a Manage version
+# does not ship is skipped with a note. MANAGE/<tag>/manage-<version>/images.yaml
+# records every add-on image with its digest.
 catalog:
   operatorImage: icr.io/cpopen/ibm-maximo-operator-catalog
   operators:
     v9-261105-amd64:
       manage: [latest]
       core: [latest]
+      addons:
+        - health              # IBM Maximo Health
+        # - acm               # IBM Maximo Asset Configuration Manager
+        # - aip               # IBM Maximo Asset Investment Planning
+        # - aviation          # IBM Maximo Aviation
+        # - civil             # IBM Maximo Civil Infrastructure
+        # - collaborate       # IBM Maximo Collaborate (Manage 9.2)
+        # - envizi            # IBM Maximo Connector for Envizi Applications
+        # - hse               # IBM Maximo Health, Safety and Environment (contains Oil and Gas)
+        # - icd               # IBM Maximo IT
+        # - nuclear           # IBM Maximo Nuclear
+        # - oilandgas         # IBM Maximo Oil and Gas
+        # - oracleadapter     # IBM Maximo Connector for Oracle Applications
+        # - sapadapter        # IBM Maximo Connector for SAP Applications
+        # - serviceprovider   # IBM Maximo Service Provider
+        # - spatial           # IBM Maximo Spatial
+        # - spatialesri       # IBM Maximo Spatial with Esri (layers the spatial image)
+        # - strategize        # IBM Maximo Reliability Strategies
+        # - transportation    # IBM Maximo Transportation
+        # - tririga           # IBM Maximo Integration for TRIRIGA
+        # - utilities         # IBM Maximo Utilities
+        # - vegm              # IBM Maximo Vegetation Management (Manage 9.1)
+        # - workday           # IBM Maximo Connector for Workday Applications
 
 masManage:
   # Run step 5 (DB schema DDL + selected table data export)?

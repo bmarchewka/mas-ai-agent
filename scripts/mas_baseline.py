@@ -60,16 +60,37 @@ def natural_key(text):
     return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", str(text))]
 
 
+def _manifest_value(text):
+    return text.strip().strip('"').strip("'")
+
+
 def read_manifest(path):
-    """Flat `key: "value"` manifest written by the extraction scripts."""
-    data = {}
+    """images.yaml written by the extraction scripts: top-level `key: "value"`
+    lines, plus `addons:` as a list of flat maps (`  - key: ...` items)."""
+    data, addons, item, in_addons = {}, [], None, False
     with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith("#") or ":" not in line:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or ":" not in stripped:
                 continue
-            key, value = line.split(":", 1)
-            data[key.strip()] = value.strip().strip('"').strip("'")
+            if not line[0].isspace():
+                key, value = stripped.split(":", 1)
+                in_addons = key.strip() == "addons" and _manifest_value(value) in ("", "[]")
+                if not in_addons:
+                    data[key.strip()] = _manifest_value(value)
+                continue
+            if not in_addons:
+                continue
+            if stripped.startswith("- "):
+                item = {}
+                addons.append(item)
+                stripped = stripped[2:]
+            if item is not None:
+                key, value = stripped.split(":", 1)
+                item[key.strip()] = _manifest_value(value)
+    if addons or "addonPlan" in data:
+        data["addons"] = addons
     return data
 
 
@@ -95,9 +116,21 @@ class Unit:
         self.version = None
         self.tag = None
         self.images = {}
+        self.addons = []            # add-ons layered over the SMP (images.yaml addons)
         self.apps = {}
         self.packages = {}
         self.problems = []
+
+    def addon_label(self):
+        if not self.addons:
+            return "-"
+        keys = [a.get("key", "?") for a in self.addons]
+        return ", ".join(keys) if len(keys) <= 3 else f"{len(keys)} add-ons"
+
+    def identity(self):
+        """What a unit was built from: its images and add-on layers (digests and what was unzipped)."""
+        return (tuple(sorted(self.images.items())),
+                tuple((a.get("key"), a.get("digest"), a.get("applied")) for a in self.addons))
 
     @property
     def builds(self):
@@ -131,6 +164,7 @@ class Unit:
             "provenance": self.provenance, "status": self.status, "problems": self.problems,
             "images": self.images, "builds": self.builds, "path": self.root,
             "areas": [area for area in AREAS if self.has_area(area)],
+            "addons": [{k: a.get(k) for k in ("key", "role", "build", "image", "digest")} for a in self.addons],
         }
         if details:
             data["apps"] = {app: info["version"] for app, info in sorted(self.apps.items())}
@@ -188,6 +222,7 @@ def load_versioned(path, tag, kind, dirname):
         for key in ("manageadmin", "graphite"):
             if manifest.get(key):
                 unit.images[key] = manifest[key]
+        unit.addons = manifest.get("addons", [])
         if manifest.get("version") and manifest["version"] != unit.version:
             unit.problems.append(f"images.yaml version {manifest['version']} does not match folder name")
     else:
@@ -264,7 +299,7 @@ def select(units, selector):
         known = ", ".join(u.id for u in units) or "none"
         raise LookupError_(f"no extracted unit matches '{selector}' (units: {known}); "
                            "extract the missing version first, nothing is substituted")
-    images = {tuple(sorted(u.images.items())) for u in matches}
+    images = {u.identity() for u in matches}
     if len(matches) > 1 and (len(images) > 1 or not matches[0].images):
         raise LookupError_(f"'{selector}' is ambiguous: {', '.join(u.id for u in matches)}; select a unit id")
     return matches[0]
@@ -310,10 +345,10 @@ def cmd_inventory(args, units):
     if not units:
         print(f"No extracted units in {args.manage_dir}")
         return 0
-    rows = [("UNIT", "KIND", "VERSION / BUILD", "PROVENANCE", "STATUS", "APPS", "@MAXIMO")]
+    rows = [("UNIT", "KIND", "VERSION / BUILD", "PROVENANCE", "STATUS", "ADD-ONS", "APPS", "@MAXIMO")]
     for u in units:
         react = u.packages.get("react-components", {}).get("version")
-        rows.append((u.id, u.kind, u.label(), u.provenance, u.status, str(len(u.apps)),
+        rows.append((u.id, u.kind, u.label(), u.provenance, u.status, u.addon_label(), str(len(u.apps)),
                      f"{len(u.packages)}" + (f" (react-components {react})" if react else "")))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
@@ -322,6 +357,9 @@ def cmd_inventory(args, units):
         for problem in u.problems:
             print(f"WARNING: {u.id}: {problem}")
         if args.details:
+            for addon in u.addons:
+                print(f"  {u.id}: add-on {addon.get('key')} {addon.get('build')} ({addon.get('role')}) "
+                      f"{addon.get('digest')}")
             for app, info in sorted(u.apps.items()):
                 print(f"  {u.id}: app {app} {info['version']}")
             for pkg, info in sorted(u.packages.items()):

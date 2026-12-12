@@ -12,6 +12,7 @@
 #   cfg_bool  CONFIG DEFAULT KEY...  "true" | "false" (errors on other values)
 #   operator_tags  CONFIG            configured operator catalog tags
 #   operator_specs CONFIG TAG KIND   version specs for KIND (manage | core) of TAG
+#   operator_addons CONFIG TAG       Manage add-on keys of TAG (default: health)
 #   status_get      KEY...           scalar below status.operators in STATUS_FILE
 #   status_versions TAG KIND         resolved versions in status.operators.<TAG>.<KIND>
 #   status_field    TAG KIND VERSION FIELD
@@ -48,6 +49,7 @@
 #       v9-261105-amd64:
 #         manage: [9.2.x, 9.1.x]
 #         core:   [9.2.x, 9.1.x]
+#         addons: [health, hse]        #   Manage add-ons (default: [health])
 #     operatorTag: [v9-260827-amd64]   # legacy: each tag -> manage/core: [latest]
 #
 # Parsing uses the mikefarah `yq` binary when present, else python3 with the
@@ -200,6 +202,15 @@ operator_specs() {
   specs="$(cfg_list "${config}" catalog operators "${tag}" "${kind}")" || return 1
   [[ -z "${specs}" ]] && specs="latest"
   printf '%s\n' "${specs}" | _validate_items "catalog.operators.${tag}.${kind} entry"
+}
+
+# Manage add-on keys of TAG (catalog.operators.<tag>.addons, lower case);
+# "health" when none are set. `all` and `none` are passed on as they are.
+operator_addons() {
+  local config="$1" tag="$2" specs
+  specs="$(cfg_list "${config}" catalog operators "${tag}" addons)" || return 1
+  [[ -z "${specs}" ]] && specs="health"
+  printf '%s\n' "${specs}" | tr '[:upper:]' '[:lower:]' | _validate_items "catalog.operators.${tag}.addons entry"
 }
 
 # ---------------------------------------------------------------------------

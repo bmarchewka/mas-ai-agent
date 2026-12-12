@@ -150,6 +150,50 @@ class BaselineTest(unittest.TestCase):
         with self.assertRaisesRegex(mas_baseline.LookupError_, "ambiguous"):
             mas_baseline.select(mas_baseline.load_inventory(self.root), "manage@9.2.6")
 
+    def add_addons(self, tag, version, *addons, applied=None):
+        """Append an addons list (as mas-manage-SMP-extract.sh writes it) to a unit's images.yaml."""
+        path = os.path.join(self.root, tag, f"manage-{version}", "images.yaml")
+        text = f'addonPlan: "{" ".join("extension:" + k for k, _ in addons)}"\naddons:\n'
+        for key, digest in addons:
+            text += (f'  - key: "{key}"\n    role: "selected"\n    version: "9.9.9"\n    build: "9.2.34"\n'
+                     f'    image: "cp.icr.io/cp/manage/extension-{key}:9.2.34-amd64@sha256:{digest * 64}"\n'
+                     f'    digest: "sha256:{digest * 64}"\n')
+            if applied:
+                text += f'    applied: "{applied[key]}"\n'
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_add_ons_are_listed_and_their_keys_do_not_override_the_manifest(self):
+        self.add_addons("v9-261105-amd64", "9.2.6", ("health", "e"))
+        manage = self.inventory()["v9-261105-amd64/manage-9.2.6"]
+        self.assertEqual((manage["version"], manage["status"]), ("9.2.6", "complete"))
+        self.assertEqual(manage["addons"], [{"key": "health", "role": "selected", "build": "9.2.34",
+                                             "image": "cp.icr.io/cp/manage/extension-health:9.2.34-amd64@sha256:" + "e" * 64,
+                                             "digest": "sha256:" + "e" * 64}])
+        code, out, _ = self.run_cli("inventory")
+        self.assertEqual(code, 0)
+        self.assertIn("ADD-ONS", out.splitlines()[0])
+        self.assertTrue(any(line.startswith("v9-261105-amd64/manage-9.2.6") and " health " in line
+                            for line in out.splitlines()), out)
+
+    def test_one_manageadmin_with_different_add_ons_is_two_baselines(self):
+        manage_unit(self.root, "v9-261201-amd64", "9.2.6", "9.2.265", {})
+        self.add_addons("v9-261105-amd64", "9.2.6", ("health", "e"))
+        self.add_addons("v9-261201-amd64", "9.2.6", ("health", "e"))
+        units = mas_baseline.load_inventory(self.root)
+        self.assertEqual(mas_baseline.select(units, "manage@9.2.6").id, "v9-261105-amd64/manage-9.2.6")
+        self.add_addons("v9-261201-amd64", "9.2.6", ("hse", "f"))
+        with self.assertRaisesRegex(mas_baseline.LookupError_, "ambiguous"):
+            mas_baseline.select(mas_baseline.load_inventory(self.root), "manage@9.2.6")
+
+    def test_the_same_add_on_images_unzipped_differently_are_two_baselines(self):
+        # [health, civil] applies Health's package.zip, [civil] only its extension.
+        manage_unit(self.root, "v9-261201-amd64", "9.2.6", "9.2.265", {})
+        self.add_addons("v9-261105-amd64", "9.2.6", ("health", "e"), applied={"health": "extension, package"})
+        self.add_addons("v9-261201-amd64", "9.2.6", ("health", "e"), applied={"health": "extension"})
+        with self.assertRaisesRegex(mas_baseline.LookupError_, "ambiguous"):
+            mas_baseline.select(mas_baseline.load_inventory(self.root), "manage@9.2.6")
+
     def test_find_labels_matches_by_version_and_limits_each_unit(self):
         code, out, _ = self.run_cli("find", "<", "--app", "MANAGEINSPFORM", "--glob", "app.xml", "--max", "2", "--json")
         self.assertEqual(code, 0)

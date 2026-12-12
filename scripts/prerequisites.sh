@@ -9,7 +9,8 @@ set -euo pipefail
 # container.engine (config.local.yaml over config.defaults.yaml). Reading the
 # config files and writing MANAGE/status.yaml additionally needs yq (mikefarah)
 # or python3 — either one is enough. Step 2's catalog resolver prefers python3
-# and otherwise runs in a throwaway python container.
+# and otherwise runs in a throwaway python container. unzip applies the add-on
+# layers (step 3) and unpacks the Graphite app definitions (step 4).
 #
 # Config files: config.defaults.yaml (tracked) is required. config.local.yaml
 # (gitignored, your settings) is optional — without it the defaults are used
@@ -61,6 +62,15 @@ fi
 [[ -n "${PY_VERSION:-}" ]] && printf 'OK  %-10s %s\n' "python3" "${PY_VERSION}"
 if [[ -z "${YQ_VERSION:-}" && -z "${PY_VERSION:-}" ]]; then
   echo "MISSING  yq | python3  (one is required to read the config files)" >&2
+  ERRORS=$((ERRORS + 1))
+fi
+
+# unzip — the add-on layers (step 3) and the Graphite app definitions (step 4).
+if command -v unzip &>/dev/null; then
+  UNZIP_VERSION="$(unzip -v 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)"
+  printf 'OK  %-10s %s\n' "unzip" "${UNZIP_VERSION:-?}"
+else
+  echo "MISSING  unzip      (needed by steps 3 and 4)" >&2
   ERRORS=$((ERRORS + 1))
 fi
 
